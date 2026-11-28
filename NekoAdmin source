@@ -5004,7 +5004,7 @@ local cmdPage = pageFrame()
 local cmdSearch = textbox(cmdPage, "Search commands…", UDim2.new(1, -8, 0, 32))
 local cmdScroll = scroller(cmdPage, UDim2.new(1, 0, 1, -38), UDim2.new(0, 0, 0, 38))
 local cmdRows = {}
-for i, c in ipairs(COMMAND_LIST) do
+local function addCmdRow(c, i)
 	local row = make("Frame", { BackgroundColor3 = C.Panel, Size = UDim2.new(1, -8, 0, 44), LayoutOrder = i }, cmdScroll)
 	round(row, 8)
 	stroke(row, C.Line, 1, 0.5)
@@ -5017,7 +5017,22 @@ for i, c in ipairs(COMMAND_LIST) do
 	}, row)
 	star.Activated:Connect(function() NX.toggleFav("cmds", c.Name) end)
 	NX.cstars[c.Name] = star
-	cmdRows[i] = { row = row, hay = (c.Name .. " " .. c.Usage .. " " .. c.Desc):lower() }
+	table.insert(cmdRows, { row = row, name = c.Name, hay = (c.Name .. " " .. c.Usage .. " " .. c.Desc):lower() })
+end
+for i, c in ipairs(COMMAND_LIST) do addCmdRow(c, i) end
+NX.cmdOrder = 100000
+NX.cmdAddRow = function(c)
+	NX.cmdOrder += 1
+	addCmdRow(c, NX.cmdOrder)
+end
+NX.cmdRemoveRow = function(name)
+	for i = #cmdRows, 1, -1 do
+		if cmdRows[i].name == name then
+			cmdRows[i].row:Destroy()
+			table.remove(cmdRows, i)
+		end
+	end
+	NX.cstars[name] = nil
 end
 cmdSearch:GetPropertyChangedSignal("Text"):Connect(function()
 	local q = cmdSearch.Text:lower():match("^%s*(.-)%s*$")
@@ -5064,7 +5079,24 @@ logSink("♥ Neko Admin ready. Welcome, " .. player.DisplayName .. "!")
 do
 	NX.changelog = {
 		{
-			version = "v2.1", title = "Toolbox update", date = "28 Nov 2026", latest = true,
+			version = "v2.2", title = "Plugins update", date = "28 Nov 2026", latest = true,
+			groups = {
+				{ "New tab", {
+					{ "Plugins tab", "Create, edit, import, export, enable/disable and remove plugins. Plugins are small Lua scripts that change or extend Neko." },
+					{ "Share plugins", "Export saves a .nekoplugin file and copies it. Anyone can press Import Plugin to add it." },
+				} },
+				{ "Safety", {
+					{ "Permission review", "Before anything is installed you see what the plugin can change, switch each permission off, and read its code." },
+					{ "Sandbox", "Plugins only get the access you allowed. Full Roblox access is off unless you switch it on." },
+					{ "Code checks", "A syntax check plus a scan for risky calls like web requests, file access and raw game access." },
+				} },
+				{ "Plugin API", {
+					{ "What plugins can do", "Add ;commands, react to game events, recolor the panel, add buttons and switches, and save their own data." },
+				} },
+			},
+		},
+		{
+			version = "v2.1", title = "Toolbox update", date = "28 Nov 2026",
 			groups = {
 				{ "New toggles (Tools tab)", {
 					{ "Distance Tags", "Shows each player's name and how far away they are, above their head." },
@@ -5891,12 +5923,1471 @@ local function addPage(name, subtitle, frame)
 	end)
 end
 
+-- ════════════════════════════════════════════════════════════════════════════
+--  PLUGINS  (create · edit · import · export · enable/disable · remove)
+--  Plugins are small Lua scripts that run in a sandbox and can only touch what
+--  the user approved when installing them.
+-- ════════════════════════════════════════════════════════════════════════════
+do
+	local FOLDER, EXT, MAX_CODE = "NekoPlugins", ".nekoplugin", 60000
+	local PAL_KEYS = { "BG", "Side", "Panel", "Panel2", "Line", "Accent", "Accent2", "Text", "Sub", "Danger", "Good", "Warn" }
+	local PAL_SET = {}
+	for _, k in ipairs(PAL_KEYS) do PAL_SET[k] = true end
+	local ORANGE = Color3.fromRGB(255, 150, 70)
+
+	-- What a plugin may ask for. risk: 1 low · 2 medium · 3 high · 4 full access
+	local PERMS = {
+		{ id = "notify",   risk = 1, title = "Show notifications",   desc = "Pop up toast messages on your screen." },
+		{ id = "commands", risk = 1, title = "Add commands",         desc = "Register new ;commands. It can never replace a built-in command." },
+		{ id = "ui",       risk = 1, title = "Add controls",         desc = "Put buttons, switches and labels on its own card in this tab." },
+		{ id = "theme",    risk = 1, title = "Change colors",        desc = "Recolor the Neko panel while the plugin is enabled." },
+		{ id = "storage",  risk = 1, title = "Save its own data",    desc = "Keep private settings between sessions. It can't read other plugins' data." },
+		{ id = "events",   risk = 2, title = "Watch game events",    desc = "React to players joining or leaving, your own chat messages, respawns and every frame." },
+		{ id = "settings", risk = 2, title = "Change Neko settings", desc = "Switch toasts, sounds, join alerts, haptics and similar options on or off." },
+		{ id = "run",      risk = 3, title = "Run Neko commands",    desc = "Run any NekoAdmin command for you: fly, speed, goto and so on." },
+		{ id = "unsafe",   risk = 4, title = "Full Roblox access",   desc = "No sandbox. It can touch the whole game, make web requests and read or write your files. Only allow this if you trust the author." },
+	}
+	local PERM_BY_ID = {}
+	for _, pm in ipairs(PERMS) do PERM_BY_ID[pm.id] = pm end
+	local function riskColor(r)
+		return (r >= 4 and C.Danger) or (r == 3 and ORANGE) or (r == 2 and C.Warn) or C.Good
+	end
+
+	-- Can this environment compile and sandbox plugin code at all?
+	local RUNTIME_OK, RUNTIME_WHY = false, nil
+	do
+		local ok, fn = pcall(function() return loadstring("return true") end)
+		if not ok or type(fn) ~= "function" then
+			RUNTIME_WHY = "loadstring isn't available here, so plugin code can't be compiled"
+		elseif type(setfenv) ~= "function" then
+			RUNTIME_WHY = "setfenv isn't available here, so plugins can't be sandboxed"
+		else
+			RUNTIME_OK = true
+		end
+	end
+	local REAL_ENV
+	pcall(function() REAL_ENV = getfenv(1) end)
+
+	-- ── small helpers ──────────────────────────────────────────────────────
+	local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+	local function copyTable(t)
+		local n = {}
+		if t then for k, v in pairs(t) do n[k] = v end end
+		return n
+	end
+	local function seq()
+		local n = 0
+		return function() n += 1 return n end
+	end
+	local function slug(s)
+		s = tostring(s or ""):lower():gsub("[^%w]+", "-")
+		s = s:gsub("^%-+", ""):gsub("%-+$", "")
+		if s == "" then s = "plugin" end
+		return s:sub(1, 32)
+	end
+	local function hex(c) return c:ToHex() end
+
+	-- ── storage ────────────────────────────────────────────────────────────
+	local store = NX.load("Plugins", { list = {} })
+	if type(store.list) ~= "table" then store.list = {} end
+	do
+		local good = {}
+		for _, e in ipairs(store.list) do
+			if type(e) == "table" and type(e.id) == "string" and type(e.name) == "string" and type(e.code) == "string" then
+				e.author = type(e.author) == "string" and e.author or "Unknown"
+				e.version = type(e.version) == "string" and e.version or "1.0.0"
+				e.description = type(e.description) == "string" and e.description or ""
+				e.permissions = type(e.permissions) == "table" and e.permissions or {}
+				e.granted = type(e.granted) == "table" and e.granted or {}
+				e.enabled = e.enabled == true
+				table.insert(good, e)
+			end
+		end
+		store.list = good
+	end
+	local function persist() NX.save("Plugins", store) end
+	local runtimes, info = {}, {}
+	local function find(id)
+		for i, p in ipairs(store.list) do
+			if p.id == id then return p, i end
+		end
+	end
+	local function uniqueId(name)
+		local base, id, n = slug(name), slug(name), 1
+		while find(id) do n += 1 id = base .. "-" .. n end
+		return id
+	end
+
+	-- ── live recoloring (used by Neko.theme) ───────────────────────────────
+	local basePal = {}
+	for _, k in ipairs(PAL_KEYS) do basePal[k] = C[k] end
+
+	local function toColor(v)
+		if typeof(v) == "Color3" then return v end
+		if type(v) == "string" then
+			local h = v:match("^#?(%x%x%x%x%x%x)$")
+			if h then
+				return Color3.fromRGB(tonumber(h:sub(1, 2), 16), tonumber(h:sub(3, 4), 16), tonumber(h:sub(5, 6), 16))
+			end
+		elseif type(v) == "table" and tonumber(v[1]) and tonumber(v[2]) and tonumber(v[3]) then
+			return Color3.fromRGB(math.clamp(v[1], 0, 255), math.clamp(v[2], 0, 255), math.clamp(v[3], 0, 255))
+		end
+		return nil
+	end
+
+	local function applyPalette(newPal)
+		local swaps = {}
+		for _, k in ipairs(PAL_KEYS) do
+			local old, new = C[k], newPal[k]
+			if new and old ~= new then table.insert(swaps, { old, new }) end
+		end
+		if #swaps == 0 then return end
+		local function remap(c)
+			for _, pr in ipairs(swaps) do
+				if c == pr[1] then return pr[2] end
+			end
+		end
+		for _, d in ipairs(gui:GetDescendants()) do
+			local n
+			if d:IsA("GuiObject") then
+				n = remap(d.BackgroundColor3)
+				if n then d.BackgroundColor3 = n end
+				if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+					n = remap(d.TextColor3)
+					if n then d.TextColor3 = n end
+					if d:IsA("TextBox") then
+						n = remap(d.PlaceholderColor3)
+						if n then d.PlaceholderColor3 = n end
+					end
+				elseif d:IsA("ScrollingFrame") then
+					n = remap(d.ScrollBarImageColor3)
+					if n then d.ScrollBarImageColor3 = n end
+				end
+				local bc = d:GetAttribute("BaseColor")
+				if typeof(bc) == "Color3" then
+					n = remap(bc)
+					if n then d:SetAttribute("BaseColor", n) end
+				end
+			elseif d:IsA("UIStroke") then
+				n = remap(d.Color)
+				if n then d.Color = n end
+			end
+		end
+		for _, k in ipairs(PAL_KEYS) do
+			if newPal[k] then C[k] = newPal[k] end
+		end
+	end
+
+	local function refreshTheme()
+		local pal = copyTable(basePal)
+		for _, p in ipairs(store.list) do
+			local rt = runtimes[p.id]
+			if rt and rt.theme then
+				for k, v in pairs(rt.theme) do pal[k] = v end
+			end
+		end
+		applyPalette(pal)
+	end
+
+	-- ── icons: drawn from plain frames, so no asset ids are needed ─────────
+	local function px(parent, cx, cy, w, h, rot, color, radius)
+		local f = make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(cx, cy),
+			Size = UDim2.fromOffset(w, h),
+			Rotation = rot or 0,
+			BackgroundColor3 = color,
+			BorderSizePixel = 0,
+		}, parent)
+		if radius and radius > 0 then make("UICorner", { CornerRadius = UDim.new(0, radius) }, f) end
+		return f
+	end
+	local function ring(parent, cx, cy, d, th, color, radius)
+		local f = make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(cx, cy),
+			Size = UDim2.fromOffset(d, d),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, parent)
+		make("UICorner", { CornerRadius = radius and UDim.new(0, radius) or UDim.new(0.5, 0) }, f)
+		make("UIStroke", { Color = color, Thickness = th, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, f)
+		return f
+	end
+	local function icon(kind, parent, color)
+		local box = make("Frame", { Name = "Icon", BackgroundTransparency = 1, Size = UDim2.fromOffset(16, 16) }, parent)
+		if kind == "plus" then
+			px(box, 8, 8, 10, 2, 0, color, 1)
+			px(box, 8, 8, 2, 10, 0, color, 1)
+		elseif kind == "pencil" then
+			px(box, 9, 7, 3, 10, 45, color, 1)
+			px(box, 4.6, 11.4, 2.6, 2.6, 45, color, 0)
+			px(box, 8, 14.2, 11, 1.6, 0, color, 1)
+		elseif kind == "import" then
+			px(box, 8, 6.5, 2, 9, 0, color, 1)
+			px(box, 6.2, 10, 2, 5.4, -45, color, 1)
+			px(box, 9.8, 10, 2, 5.4, 45, color, 1)
+			px(box, 8, 14.6, 12, 1.6, 0, color, 1)
+		elseif kind == "export" then
+			px(box, 8, 8.4, 2, 7.6, 0, color, 1)
+			px(box, 6.2, 6, 2, 5.4, 45, color, 1)
+			px(box, 9.8, 6, 2, 5.4, -45, color, 1)
+			px(box, 8, 14.6, 12, 1.6, 0, color, 1)
+		elseif kind == "power" then
+			ring(box, 8, 9, 11, 1.8, color)
+			px(box, 8, 4.2, 1.8, 6.4, 0, color, 1)
+		elseif kind == "trash" then
+			px(box, 8, 4.4, 12, 1.8, 0, color, 1)
+			px(box, 8, 2.8, 4.6, 1.8, 0, color, 1)
+			ring(box, 8, 10.4, 9, 1.6, color, 2)
+		elseif kind == "magnifier" then
+			ring(box, 6.8, 6.8, 9.5, 1.8, color)
+			px(box, 12.2, 12.2, 2, 5.6, -45, color, 1)
+		elseif kind == "check" then
+			px(box, 4.9, 9.8, 2, 4.8, -45, color, 1)
+			px(box, 9.6, 7.8, 2, 9, 45, color, 1)
+		elseif kind == "close" then
+			px(box, 8, 8, 12, 2, 45, color, 1)
+			px(box, 8, 8, 12, 2, -45, color, 1)
+		elseif kind == "copy" then
+			ring(box, 6.2, 6.2, 8, 1.5, color, 2)
+			ring(box, 9.8, 9.8, 8, 1.5, color, 2)
+		elseif kind == "back" then
+			px(box, 9, 8, 10, 2, 0, color, 1)
+			px(box, 5.2, 6, 2, 5.6, 45, color, 1)
+			px(box, 5.2, 10, 2, 5.6, -45, color, 1)
+		end
+		return box
+	end
+
+	-- a button with an icon on the left and the label next to it
+	local function iconButton(parent, kind, label, color, size, pos, fg)
+		local b = button(parent, "", color, size, pos)
+		fg = fg or C.Text
+		local row = make("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, b)
+		make("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			HorizontalAlignment = Enum.HorizontalAlignment.Center,
+			VerticalAlignment = Enum.VerticalAlignment.Center,
+			Padding = UDim.new(0, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}, row)
+		local ic = icon(kind, row, fg)
+		ic.LayoutOrder = 1
+		local lbl = make("TextLabel", {
+			BackgroundTransparency = 1,
+			AutomaticSize = Enum.AutomaticSize.X,
+			Size = UDim2.fromOffset(0, 16),
+			Text = label,
+			Font = Enum.Font.GothamBold,
+			TextSize = IS_MOBILE and 13 or 12,
+			TextColor3 = fg,
+			LayoutOrder = 2,
+		}, row)
+		return b, lbl, ic
+	end
+
+	-- on/off switch
+	local function pill(parent, state, pos, onColor, onChange)
+		onColor = onColor or C.Accent
+		local cur = state and true or false
+		local b = make("TextButton", {
+			Text = "", AutoButtonColor = false,
+			BackgroundColor3 = cur and onColor or C.Panel2,
+			Size = UDim2.fromOffset(38, 20),
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = pos,
+		}, parent)
+		round(b, 10)
+		stroke(b, C.Line, 1, 0.4)
+		local knob = make("Frame", {
+			BackgroundColor3 = C.Text, BorderSizePixel = 0,
+			Size = UDim2.fromOffset(14, 14),
+			Position = cur and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3),
+		}, b)
+		round(knob, 7)
+		local function set(v)
+			cur = v and true or false
+			tween(b, 0.12, { BackgroundColor3 = cur and onColor or C.Panel2 })
+			tween(knob, 0.12, { Position = cur and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3) })
+		end
+		b.Activated:Connect(function()
+			uiSound("Click")
+			set(not cur)
+			if onChange then onChange(cur) end
+		end)
+		return b, set
+	end
+
+	-- ── commands & error plumbing ──────────────────────────────────────────
+	local refresh
+	local pendingRefresh = false
+	local function requestRefresh()
+		if pendingRefresh then return end
+		pendingRefresh = true
+		task.defer(function()
+			pendingRefresh = false
+			if refresh and not shuttingDown then refresh() end
+		end)
+	end
+
+	local function plog(p, msg)
+		if logSink then logSink("[" .. p.name .. "] " .. tostring(msg)) end
+	end
+	local function reportError(p, e)
+		local msg = tostring(e):gsub("^%s+", "")
+		msg = msg:sub(1, 300)
+		info[p.id] = info[p.id] or {}
+		info[p.id].err = msg
+		local rt = runtimes[p.id]
+		local now = os.clock()
+		if not rt or now - (rt.lastToast or 0) > 2 then
+			if rt then rt.lastToast = now end
+			notify("Plugin '" .. p.name .. "' error: " .. msg:sub(1, 90), "err")
+		end
+		plog(p, "ERROR: " .. msg)
+		requestRefresh()
+	end
+
+	local function runLine(str)
+		local args = {}
+		for w in str:gmatch("%S+") do args[#args + 1] = w end
+		local name = table.remove(args, 1)
+		if not name then return false, "Empty command" end
+		name = (name:lower():gsub("^;", ""))
+		local c = COMMANDS[name]
+		if not c then return false, "Unknown command: " .. name end
+		local ok, success, msg = pcall(c.Run, args)
+		if not ok then return false, "That command errored" end
+		notify(msg or (success and "Done" or "Failed"), success and "ok" or "err")
+		return success and true or false, msg
+	end
+
+	local SETTINGS = {
+		Toasts     = { "bool", function() return CFG.Toasts end,     function(v) CFG.Toasts = v end },
+		Sounds     = { "bool", function() return CFG.Sounds end,     function(v) CFG.Sounds = v end },
+		LogTime    = { "bool", function() return CFG.LogTime end,    function(v) CFG.LogTime = v end },
+		EscClose   = { "bool", function() return CFG.EscClose end,   function(v) CFG.EscClose = v end },
+		JoinAlerts = { "bool", function() return NX.joinAlerts end,  function(v) NX.joinAlerts = v end },
+		Haptics    = { "bool", function() return NX.hapticsOn end,   function(v) NX.hapticsOn = v end },
+		ToastTime  = { "num",  function() return CFG.ToastTime end,  function(v) CFG.ToastTime = math.clamp(v, 1, 10) end },
+		MaxToasts  = { "num",  function() return CFG.MaxToasts end,  function(v) CFG.MaxToasts = math.floor(math.clamp(v, 1, 8)) end },
+	}
+	local SETTING_NAMES = {}
+	for k in pairs(SETTINGS) do table.insert(SETTING_NAMES, k) end
+	table.sort(SETTING_NAMES)
+
+	local function allowed(p, perm) return p.granted ~= nil and p.granted[perm] == true end
+	local function guard(p, rt, fn)
+		return function(...)
+			if runtimes[p.id] ~= rt then return end
+			local ok, e = pcall(fn, ...)
+			if not ok then reportError(p, e) end
+		end
+	end
+
+	-- ── the `Neko` object a plugin sees ────────────────────────────────────
+	local function buildApi(p, rt)
+		local function need(perm)
+			if not allowed(p, perm) then
+				error("permission '" .. perm .. "' (" .. PERM_BY_ID[perm].title .. ") isn't granted to this plugin", 3)
+			end
+		end
+		local api = { version = "2.2", plugin = { id = p.id, name = p.name, version = p.version } }
+
+		function api.notify(msg, kind)
+			need("notify")
+			kind = (kind == "ok" or kind == "err") and kind or "info"
+			notify(tostring(msg):sub(1, 200), kind)
+		end
+		function api.me()
+			return { name = player.Name, displayName = player.DisplayName, userId = player.UserId }
+		end
+		function api.players()
+			local out = {}
+			for _, pl in ipairs(Players:GetPlayers()) do
+				out[#out + 1] = { name = pl.Name, displayName = pl.DisplayName, userId = pl.UserId }
+			end
+			return out
+		end
+		function api.onDisable(fn)
+			if type(fn) == "function" then rt.cleanups[#rt.cleanups + 1] = fn end
+		end
+
+		function api.command(name, usage, desc, fn)
+			need("commands")
+			name = tostring(name or ""):lower()
+			if not name:match("^[%w_%-]+$") or #name > 24 then
+				error("command names may only use letters, numbers, _ and - (max 24 characters)", 2)
+			end
+			if type(fn) ~= "function" then error("Neko.command needs a function as its 4th argument", 2) end
+			local existing = COMMANDS[name]
+			if existing and not existing.Plugin then error("a built-in command named '" .. name .. "' already exists", 2) end
+			if existing and existing.Plugin ~= p.id then error("another plugin already added '" .. name .. "'", 2) end
+			if existing then
+				for i = #COMMAND_LIST, 1, -1 do
+					if COMMAND_LIST[i] == existing then table.remove(COMMAND_LIST, i) end
+				end
+				if NX.cmdRemoveRow then NX.cmdRemoveRow(name) end
+			end
+			local c = {
+				Name = name,
+				Usage = tostring(usage or name):sub(1, 60),
+				Desc = "[" .. p.name .. "] " .. tostring(desc or ""):sub(1, 90),
+				Plugin = p.id,
+			}
+			c.Run = function(args)
+				local ok, a, b = pcall(fn, args)
+				if not ok then
+					reportError(p, a)
+					return false, "Plugin '" .. p.name .. "' errored"
+				end
+				if type(a) == "boolean" then return a, b ~= nil and tostring(b) or nil end
+				return true, a ~= nil and tostring(a) or nil
+			end
+			COMMANDS[name] = c
+			table.insert(COMMAND_LIST, c)
+			rt.cmds[#rt.cmds + 1] = c
+			if NX.cmdAddRow then NX.cmdAddRow(c) end
+			if NX.refreshFavs then pcall(NX.refreshFavs) end
+		end
+
+		function api.on(event, fn)
+			need("events")
+			if type(fn) ~= "function" then error("Neko.on needs a function as its 2nd argument", 2) end
+			local handler = guard(p, rt, fn)
+			local function who(pl) return { name = pl.Name, displayName = pl.DisplayName, userId = pl.UserId } end
+			local conn
+			if event == "playerAdded" then
+				conn = Players.PlayerAdded:Connect(function(pl) handler(who(pl)) end)
+			elseif event == "playerRemoving" then
+				conn = Players.PlayerRemoving:Connect(function(pl) handler(who(pl)) end)
+			elseif event == "chat" then
+				conn = player.Chatted:Connect(function(m) handler(m) end)
+			elseif event == "characterAdded" then
+				conn = player.CharacterAdded:Connect(function() handler() end)
+			elseif event == "heartbeat" then
+				conn = RunService.Heartbeat:Connect(function(dt) handler(dt) end)
+			else
+				error("unknown event '" .. tostring(event) .. "' (try playerAdded, playerRemoving, chat, characterAdded or heartbeat)", 2)
+			end
+			rt.conns[#rt.conns + 1] = conn
+			return function()
+				if conn.Connected then conn:Disconnect() end
+			end
+		end
+
+		function api.run(line)
+			need("run")
+			return runLine(tostring(line))
+		end
+
+		api.settings = {
+			get = function(key)
+				need("settings")
+				local s = SETTINGS[key]
+				if not s then error("unknown setting '" .. tostring(key) .. "' (available: " .. table.concat(SETTING_NAMES, ", ") .. ")", 2) end
+				return s[2]()
+			end,
+			set = function(key, value)
+				need("settings")
+				local s = SETTINGS[key]
+				if not s then error("unknown setting '" .. tostring(key) .. "' (available: " .. table.concat(SETTING_NAMES, ", ") .. ")", 2) end
+				if s[1] == "bool" then
+					if type(value) ~= "boolean" then error("setting '" .. key .. "' needs true or false", 2) end
+				elseif type(value) ~= "number" then
+					error("setting '" .. key .. "' needs a number", 2)
+				end
+				s[3](value)
+			end,
+		}
+
+		api.theme = {
+			set = function(t)
+				need("theme")
+				if type(t) ~= "table" then error("Neko.theme.set needs a table like { Accent = \"#ff66aa\" }", 2) end
+				local o = rt.theme or {}
+				for k, v in pairs(t) do
+					if PAL_SET[k] then
+						local col = toColor(v)
+						if col then o[k] = col end
+					end
+				end
+				rt.theme = o
+				refreshTheme()
+			end,
+			reset = function()
+				need("theme")
+				rt.theme = nil
+				refreshTheme()
+			end,
+		}
+
+		api.ui = {
+			button = function(label, fn)
+				need("ui")
+				if #rt.ui >= 12 then error("a plugin can add at most 12 controls", 2) end
+				if type(fn) ~= "function" then error("Neko.ui.button needs a function as its 2nd argument", 2) end
+				table.insert(rt.ui, { kind = "button", label = tostring(label):sub(1, 40), fn = guard(p, rt, fn) })
+				requestRefresh()
+			end,
+			toggle = function(label, fn, default)
+				need("ui")
+				if #rt.ui >= 12 then error("a plugin can add at most 12 controls", 2) end
+				if type(fn) ~= "function" then error("Neko.ui.toggle needs a function as its 2nd argument", 2) end
+				table.insert(rt.ui, { kind = "toggle", label = tostring(label):sub(1, 40), fn = guard(p, rt, fn), state = default == true })
+				requestRefresh()
+			end,
+			label = function(str)
+				need("ui")
+				if #rt.ui >= 12 then error("a plugin can add at most 12 controls", 2) end
+				table.insert(rt.ui, { kind = "label", label = tostring(str):sub(1, 160) })
+				requestRefresh()
+			end,
+		}
+
+		function api.save(key, value)
+			need("storage")
+			rt.data[tostring(key):sub(1, 40)] = value
+			NX.save("PluginData_" .. p.id, { v = rt.data })
+		end
+		function api.load(key, default)
+			need("storage")
+			local v = rt.data[tostring(key):sub(1, 40)]
+			if v == nil then return default end
+			return v
+		end
+		return api
+	end
+
+	local function buildEnv(p, rt)
+		local function wrapFn(f)
+			if type(f) ~= "function" then return f end
+			return function(...)
+				local ok, e = pcall(f, ...)
+				if not ok then reportError(p, e) end
+			end
+		end
+		local function track(th)
+			rt.threads[#rt.threads + 1] = th
+			return th
+		end
+		local env = {
+			Neko = buildApi(p, rt),
+			assert = assert, error = error, ipairs = ipairs, next = next, pairs = pairs, pcall = pcall, xpcall = xpcall,
+			select = select, setmetatable = setmetatable, tonumber = tonumber, tostring = tostring, type = type, typeof = typeof,
+			rawequal = rawequal, rawget = rawget, rawlen = rawlen, unpack = table.unpack, tick = tick, time = time,
+			string = copyTable(string), table = copyTable(table), math = copyTable(math),
+			utf8 = utf8 and copyTable(utf8) or nil, bit32 = bit32 and copyTable(bit32) or nil,
+			os = { time = os.time, clock = os.clock, date = os.date },
+			Color3 = Color3, Vector2 = Vector2, Vector3 = Vector3, UDim = UDim, UDim2 = UDim2,
+			CFrame = CFrame, Rect = Rect, NumberRange = NumberRange, Enum = Enum,
+			wait = task.wait,
+			print = function(...)
+				local t = table.pack(...)
+				for i = 1, t.n do t[i] = tostring(t[i]) end
+				plog(p, table.concat(t, " ", 1, t.n))
+			end,
+			warn = function(...)
+				local t = table.pack(...)
+				for i = 1, t.n do t[i] = tostring(t[i]) end
+				plog(p, "warning: " .. table.concat(t, " ", 1, t.n))
+			end,
+			task = {
+				wait = task.wait,
+				cancel = task.cancel,
+				spawn = function(f, ...) return track(task.spawn(wrapFn(f), ...)) end,
+				defer = function(f, ...) return track(task.defer(wrapFn(f), ...)) end,
+				delay = function(t, f, ...) return track(task.delay(t, wrapFn(f), ...)) end,
+			},
+		}
+		env._G = env
+		if allowed(p, "unsafe") and REAL_ENV then
+			setmetatable(env, { __index = REAL_ENV })
+		end
+		return env
+	end
+
+	-- ── turning plugins on and off ─────────────────────────────────────────
+	local disablePlugin
+	local function enablePlugin(p)
+		if runtimes[p.id] then return true end
+		info[p.id] = info[p.id] or {}
+		info[p.id].err = nil
+		if not RUNTIME_OK then
+			info[p.id].err = (RUNTIME_WHY or "Plugins can't run here") .. "."
+			return false
+		end
+		local fn, err = loadstring(p.code, "=" .. p.id)
+		if not fn then
+			info[p.id].err = "Syntax error: " .. tostring(err):sub(1, 240)
+			p.enabled = false
+			return false
+		end
+		local rt = { conns = {}, threads = {}, cmds = {}, ui = {}, cleanups = {}, theme = nil, lastToast = 0 }
+		local saved = NX.load("PluginData_" .. p.id, { v = {} })
+		rt.data = type(saved.v) == "table" and saved.v or {}
+		runtimes[p.id] = rt
+		local sok, serr = pcall(function() setfenv(fn, buildEnv(p, rt)) end)
+		if not sok then
+			runtimes[p.id] = nil
+			info[p.id].err = "Couldn't sandbox plugin: " .. tostring(serr):sub(1, 200)
+			p.enabled = false
+			return false
+		end
+		p.enabled = true
+		local th = task.spawn(function()
+			local ok, e = pcall(fn)
+			if not ok then
+				reportError(p, e)
+				disablePlugin(p)
+				requestRefresh()
+			end
+		end)
+		if runtimes[p.id] == rt then table.insert(rt.threads, th) end
+		return runtimes[p.id] == rt
+	end
+
+	disablePlugin = function(p)
+		local rt = runtimes[p.id]
+		p.enabled = false
+		if not rt then return end
+		runtimes[p.id] = nil
+		for _, f in ipairs(rt.cleanups) do pcall(f) end
+		for _, c in ipairs(rt.conns) do pcall(function() c:Disconnect() end) end
+		local cur = coroutine.running()
+		for _, th in ipairs(rt.threads) do
+			if th ~= cur then pcall(task.cancel, th) end
+		end
+		for _, c in ipairs(rt.cmds) do
+			if COMMANDS[c.Name] == c then COMMANDS[c.Name] = nil end
+			for i = #COMMAND_LIST, 1, -1 do
+				if COMMAND_LIST[i] == c then table.remove(COMMAND_LIST, i) end
+			end
+			if NX.cmdRemoveRow then NX.cmdRemoveRow(c.Name) end
+		end
+		if #rt.cmds > 0 and NX.refreshFavs then pcall(NX.refreshFavs) end
+		if rt.theme then refreshTheme() end
+	end
+
+	-- ── validation ─────────────────────────────────────────────────────────
+	local RISKY = {
+		{ { "loadstring" }, "Runs more code at runtime" },
+		{ { "getfenv", "setfenv", "getgenv", "getrenv", "getreg", "getgc", "hookfunction", "hookmetamethod", "newcclosure", "debug" }, "Uses executor or environment internals" },
+		{ { "game", "workspace", "Instance", "require", "GetService" }, "Touches the game directly" },
+		{ { "HttpGet", "HttpService", "RequestAsync", "request", "http_request" }, "Can make web requests" },
+		{ { "writefile", "readfile", "appendfile", "delfile", "makefolder", "listfiles" }, "Can read or write files on your device" },
+		{ { "setclipboard", "toclipboard" }, "Can write to your clipboard" },
+	}
+	local USES = { command = "commands", on = "events", run = "run", settings = "settings", theme = "theme", ui = "ui", notify = "notify", save = "storage", load = "storage" }
+	local function hasWord(code, w) return code:find("%f[%w_]" .. w .. "%f[^%w_]") ~= nil end
+
+	-- returns a list of { level = "ok" | "warn" | "bad", text = "..." }
+	local function analyze(p)
+		local out = {}
+		local function add(level, msg) out[#out + 1] = { level = level, text = msg } end
+		local _, nl = p.code:gsub("\n", "\n")
+		add("ok", ("%d lines · %.1f KB of code"):format(nl + 1, #p.code / 1024))
+		if RUNTIME_OK then
+			local f, err = loadstring(p.code, "=" .. p.id)
+			if f then add("ok", "Syntax check passed")
+			else add("bad", "Syntax error: " .. tostring(err):sub(1, 160)) end
+		else
+			add("warn", "Can't check syntax here: " .. (RUNTIME_WHY or "unsupported environment"))
+		end
+		local declared = {}
+		for _, id in ipairs(p.permissions) do declared[id] = true end
+		for _, id in ipairs(p.unknownPerms or {}) do
+			add("warn", "Asks for an unknown permission '" .. tostring(id):sub(1, 24) .. "' (ignored)")
+		end
+		local used = {}
+		for member in p.code:gmatch("Neko%s*%.%s*([%a_]+)") do
+			if USES[member] then used[USES[member]] = true end
+		end
+		for _, pm in ipairs(PERMS) do
+			if used[pm.id] and not declared[pm.id] then
+				add("warn", "Uses features that need '" .. pm.title .. "' but doesn't ask for it, so those calls will be blocked")
+			elseif declared[pm.id] and not used[pm.id] and pm.risk >= 2 and pm.id ~= "unsafe" then
+				add("warn", "Asks for '" .. pm.title .. "' but the code never seems to use it")
+			end
+		end
+		local anyRisky = false
+		for _, group in ipairs(RISKY) do
+			local hits = {}
+			for _, w in ipairs(group[1]) do
+				if hasWord(p.code, w) then hits[#hits + 1] = w end
+			end
+			if #hits > 0 then
+				anyRisky = true
+				local names = table.concat(hits, ", ")
+				if declared.unsafe then
+					add("bad", group[2] .. " (" .. names .. "). It gets real access if you allow Full Roblox access")
+				else
+					add("warn", group[2] .. " (" .. names .. "). Blocked in the sandbox unless Full Roblox access is allowed")
+				end
+			end
+		end
+		if p.code:find("while%s+true%s+do") and not hasWord(p.code, "wait") then
+			add("warn", "Has an endless loop that never waits. That can freeze Roblox")
+		end
+		if not anyRisky then add("ok", "No risky APIs found") end
+		return out
+	end
+
+	-- ── import / export ────────────────────────────────────────────────────
+	local function serialize(p)
+		return NX.Http:JSONEncode({
+			format = "nekoplugin", formatVersion = 1,
+			id = p.id, name = p.name, author = p.author, version = p.version,
+			description = p.description, permissions = p.permissions, code = p.code,
+		})
+	end
+
+	local function normalize(t)
+		if type(t.name) ~= "string" or t.name:match("^%s*$") then return nil, "That plugin has no name." end
+		if type(t.code) ~= "string" or t.code:match("^%s*$") then return nil, "That plugin has no code." end
+		if #t.code > MAX_CODE then return nil, "That plugin's code is too large (max " .. MAX_CODE .. " characters)." end
+		local p = {
+			id = slug(type(t.id) == "string" and t.id or t.name),
+			name = t.name:sub(1, 40),
+			author = type(t.author) == "string" and t.author:sub(1, 40) or "Unknown",
+			version = type(t.version) == "string" and t.version:sub(1, 16) or "1.0.0",
+			description = type(t.description) == "string" and t.description:sub(1, 200) or "",
+			code = t.code,
+			permissions = {},
+			unknownPerms = {},
+		}
+		local seen = {}
+		if type(t.permissions) == "table" then
+			for _, id in ipairs(t.permissions) do
+				if type(id) == "string" then
+					if PERM_BY_ID[id] then
+						if not seen[id] then
+							seen[id] = true
+							table.insert(p.permissions, id)
+						end
+					else
+						table.insert(p.unknownPerms, id)
+					end
+				end
+			end
+		end
+		return p
+	end
+
+	-- raw is either pasted plugin text or the name of a saved .nekoplugin file
+	local function readSource(raw)
+		raw = trim(raw)
+		if raw == "" then return nil, "Paste a plugin, or type the name of a plugin file, first." end
+		if raw:sub(1, 1) ~= "{" then
+			local name = raw:gsub("^.*[/\\]", "")
+			if not name:match("^[%w%._%- ]+$") then return nil, "That isn't a valid file name." end
+			if typeof(readfile) ~= "function" or typeof(isfile) ~= "function" then
+				return nil, "This environment can't read files. Paste the plugin text instead."
+			end
+			local candidates
+			if name:lower():find("%.nekoplugin$") then
+				candidates = { FOLDER .. "/" .. name, name }
+			else
+				candidates = { FOLDER .. "/" .. name .. EXT, name .. EXT, FOLDER .. "/" .. name, name }
+			end
+			local content
+			for _, path in ipairs(candidates) do
+				local ok, c = pcall(function()
+					if isfile(path) then return readfile(path) end
+				end)
+				if ok and type(c) == "string" then content = c break end
+			end
+			if not content then return nil, "Couldn't find '" .. name .. "' (looked in " .. FOLDER .. "/)." end
+			raw = trim(content)
+		end
+		local ok, t = pcall(function() return NX.Http:JSONDecode(raw) end)
+		if not ok or type(t) ~= "table" then return nil, "That doesn't look like a Neko plugin." end
+		if t.format ~= "nekoplugin" then return nil, "That isn't a NekoAdmin plugin file." end
+		return normalize(t)
+	end
+
+	-- ═══════════════ UI ═══════════════════════════════════════════════════
+	local page = pageFrame()
+	NX.pluginsPage = page
+	local views = {}
+	for _, n in ipairs({ "list", "edit", "import", "review", "export" }) do
+		views[n] = make("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false }, page)
+	end
+	local function showView(name)
+		for n, v in pairs(views) do v.Visible = (n == name) end
+	end
+	local function hrow(parent)
+		make("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			Padding = UDim.new(0, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}, parent)
+	end
+	local function clearBody(body)
+		for _, ch in ipairs(body:GetChildren()) do
+			if not ch:IsA("UIListLayout") then ch:Destroy() end
+		end
+	end
+	local function heading(parent, str, order)
+		return text(parent, str, 11, C.Sub, Enum.Font.GothamBold, { Size = UDim2.new(1, -8, 0, 20), LayoutOrder = order })
+	end
+	local function note(parent, str, order, color)
+		return text(parent, str, 12, color or C.Sub, Enum.Font.GothamMedium, {
+			Size = UDim2.new(1, -8, 0, 16), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, LayoutOrder = order,
+		})
+	end
+
+	-- back bar + scrolling body (+ optional bottom action bar)
+	local function scaffold(view, title, backLabel, withBottom)
+		local top = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -8, 0, 34) }, view)
+		local back = iconButton(top, "back", backLabel or "Back", C.Panel2, UDim2.fromOffset(IS_MOBILE and 92 or 88, 34))
+		local ttl = text(top, title, 15, C.Text, Enum.Font.GothamBlack, {
+			Position = UDim2.new(0, 100, 0, 0), Size = UDim2.new(1, -100, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+		local cut = withBottom and (34 + 6 + 36 + 6) or (34 + 6)
+		local body = scroller(view, UDim2.new(1, 0, 1, -cut), UDim2.new(0, 0, 0, 40))
+		local bottom
+		if withBottom then
+			bottom = make("Frame", {
+				BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1),
+				Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, -8, 0, 36),
+			}, view)
+			hrow(bottom)
+		end
+		return back, ttl, body, bottom
+	end
+
+	local function checkRow(parent, level, msg, order)
+		local col = (level == "ok" and C.Good) or (level == "warn" and C.Warn) or C.Danger
+		local r = make("Frame", { BackgroundColor3 = C.Panel, Size = UDim2.new(1, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, parent)
+		round(r, 8)
+		stroke(r, C.Line, 1, 0.5)
+		make("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 38), PaddingRight = UDim.new(0, 10) }, r)
+		local dot = make("Frame", { BackgroundColor3 = col, Position = UDim2.fromOffset(-28, -1), Size = UDim2.fromOffset(18, 18) }, r)
+		round(dot, 9)
+		if level == "ok" then
+			local ic = icon("check", dot, C.BG) ic.Position = UDim2.fromOffset(1, 1)
+		elseif level == "bad" then
+			local ic = icon("close", dot, C.BG) ic.Position = UDim2.fromOffset(1, 1)
+		else
+			text(dot, "!", 12, C.BG, Enum.Font.GothamBlack, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center })
+		end
+		text(r, msg, 12, C.Text, Enum.Font.GothamMedium, { Size = UDim2.new(1, 0, 0, 16), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true })
+		return r
+	end
+
+	local function permRow(parent, pm, state, onChange, order)
+		local row = make("Frame", { BackgroundColor3 = C.Panel, Size = UDim2.new(1, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, parent)
+		round(row, 8)
+		stroke(row, pm.risk >= 4 and C.Danger or C.Line, 1, pm.risk >= 4 and 0.35 or 0.5)
+		make("UIPadding", { PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, row)
+		local col = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -52, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, row)
+		make("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, col)
+		local head = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 17), LayoutOrder = 1 }, col)
+		local dot = make("Frame", { BackgroundColor3 = riskColor(pm.risk), Position = UDim2.fromOffset(0, 5), Size = UDim2.fromOffset(7, 7) }, head)
+		round(dot, 4)
+		text(head, pm.title, 13, C.Text, Enum.Font.GothamBold, { Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -14, 1, 0) })
+		text(col, pm.desc, 11, C.Sub, Enum.Font.GothamMedium, { Size = UDim2.new(1, 0, 0, 14), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, LayoutOrder = 2 })
+		local _, set = pill(row, state, UDim2.new(1, 0, 0.5, 0), pm.risk >= 4 and C.Danger or C.Accent, onChange)
+		return row, set
+	end
+
+	-- ── list view ──────────────────────────────────────────────────────────
+	local listTop = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -8, 0, 34) }, views.list)
+	hrow(listTop)
+	local createBtn = iconButton(listTop, "plus", "Create Plugin", C.Accent, UDim2.new(0.5, -3, 1, 0), nil, C.BG)
+	local importBtn = iconButton(listTop, "import", "Import Plugin", C.Panel2, UDim2.new(0.5, -3, 1, 0))
+	local listScroll = scroller(views.list, UDim2.new(1, 0, 1, -40), UDim2.new(0, 0, 0, 40))
+
+	local openEditor, openImport, openExport
+
+	local function buildCard(p, order)
+		local rt = runtimes[p.id]
+		local err = info[p.id] and info[p.id].err
+		local card = make("Frame", { BackgroundColor3 = C.Panel, Size = UDim2.new(1, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, listScroll)
+		round(card, 8)
+		stroke(card, rt and C.Accent or C.Line, 1, rt and 0.35 or 0.5)
+		make("UIPadding", { PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, card)
+		make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, card)
+
+		local hdr = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), LayoutOrder = 1 }, card)
+		text(hdr, p.name, 14, C.Text, Enum.Font.GothamBold, { Size = UDim2.new(1, -56, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+		local stateText = rt and "ON" or (err and "ERROR" or "OFF")
+		local sp = make("Frame", {
+			BackgroundColor3 = rt and C.Good or (err and C.Danger or C.Panel2),
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(IS_MOBILE and 52 or 48, 18),
+		}, hdr)
+		round(sp, 9)
+		text(sp, stateText, 10, (rt or err) and C.BG or C.Sub, Enum.Font.GothamBlack, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center })
+
+		text(card, "by " .. p.author .. "  ·  v" .. p.version, 11, C.Sub, Enum.Font.GothamMedium, { Size = UDim2.new(1, 0, 0, 14), LayoutOrder = 2, TextTruncate = Enum.TextTruncate.AtEnd })
+		if p.description ~= "" then
+			text(card, p.description, 12, C.Text, Enum.Font.GothamMedium, { Size = UDim2.new(1, 0, 0, 14), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, LayoutOrder = 3 })
+		end
+
+		local parts = {}
+		for _, pm in ipairs(PERMS) do
+			if p.granted[pm.id] then
+				parts[#parts + 1] = ('<font color="#%s">%s</font>'):format(hex(riskColor(pm.risk)), pm.title)
+			end
+		end
+		text(card, #parts > 0 and ("Allowed:  " .. table.concat(parts, "  ·  ")) or "Sandboxed. No special access allowed.", 11, C.Sub, Enum.Font.GothamMedium, {
+			Size = UDim2.new(1, 0, 0, 14), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, RichText = true, LayoutOrder = 4,
+		})
+		if err then
+			text(card, err, 11, C.Danger, Enum.Font.Code, { Size = UDim2.new(1, 0, 0, 14), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, LayoutOrder = 5 })
+		end
+
+		if rt and #rt.ui > 0 then
+			local ctl = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 6 }, card)
+			make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, ctl)
+			for i, it in ipairs(rt.ui) do
+				if it.kind == "button" then
+					local b = button(ctl, it.label, C.Panel2, UDim2.new(1, 0, 0, 28))
+					b.LayoutOrder = i
+					b.Activated:Connect(function() it.fn() end)
+				elseif it.kind == "toggle" then
+					local r = make("Frame", { BackgroundColor3 = C.Panel2, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = i }, ctl)
+					round(r, 7)
+					text(r, it.label, 12, C.Text, Enum.Font.GothamBold, { Position = UDim2.new(0, 10, 0, 0), Size = UDim2.new(1, -64, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+					pill(r, it.state, UDim2.new(1, -8, 0.5, 0), C.Accent, function(v)
+						it.state = v
+						it.fn(v)
+					end)
+				else
+					text(ctl, it.label, 12, C.Sub, Enum.Font.GothamMedium, { Size = UDim2.new(1, 0, 0, 14), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, LayoutOrder = i })
+				end
+			end
+		end
+
+		local grid = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 7 }, card)
+		make("UIGridLayout", {
+			CellSize = IS_MOBILE and UDim2.new(0.5, -3, 0, 30) or UDim2.new(0.25, -5, 0, 30),
+			CellPadding = UDim2.fromOffset(6, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}, grid)
+
+		local editB = iconButton(grid, "pencil", "Edit", C.Panel2)
+		editB.LayoutOrder = 1
+		editB.Activated:Connect(function() openEditor(p) end)
+
+		local expB = iconButton(grid, "export", "Export", C.Panel2)
+		expB.LayoutOrder = 2
+		expB.Activated:Connect(function() openExport(p) end)
+
+		local powB
+		if rt then
+			powB = iconButton(grid, "power", "Disable", C.Panel2, nil, nil, C.Warn)
+		else
+			powB = iconButton(grid, "power", "Enable", C.Accent, nil, nil, C.BG)
+		end
+		powB.LayoutOrder = 3
+		powB.Activated:Connect(function()
+			if rt then
+				disablePlugin(p)
+				persist()
+				notify("Disabled " .. p.name, "info")
+			else
+				local ok = enablePlugin(p)
+				persist()
+				if ok then notify("Enabled " .. p.name, "ok")
+				else notify("Couldn't enable " .. p.name .. ". The card shows why.", "err") end
+			end
+			refresh()
+		end)
+
+		local remB, remLbl = iconButton(grid, "trash", "Remove", C.Danger)
+		remB.LayoutOrder = 4
+		local armed = false
+		remB.Activated:Connect(function()
+			if not armed then
+				armed = true
+				remLbl.Text = "Tap again"
+				task.delay(2.5, function()
+					armed = false
+					if remLbl.Parent then remLbl.Text = "Remove" end
+				end)
+				return
+			end
+			disablePlugin(p)
+			local _, idx = find(p.id)
+			if idx then table.remove(store.list, idx) end
+			NX.save("PluginData_" .. p.id, {})
+			info[p.id] = nil
+			persist()
+			notify("Removed " .. p.name, "info")
+			refresh()
+		end)
+	end
+
+	refresh = function()
+		clearBody(listScroll)
+		local n = 0
+		if not RUNTIME_OK then
+			n += 1
+			local warnBar = make("Frame", { BackgroundColor3 = C.Panel, Size = UDim2.new(1, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = n }, listScroll)
+			round(warnBar, 8)
+			stroke(warnBar, C.Warn, 1, 0.3)
+			make("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, warnBar)
+			text(warnBar, "Plugins can't be turned on here: " .. (RUNTIME_WHY or "unsupported environment") .. ". You can still create, import and export them, and they'll run in an environment that supports it.", 12, C.Warn, Enum.Font.GothamMedium, {
+				Size = UDim2.new(1, 0, 0, 16), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true,
+			})
+		end
+		if #store.list == 0 then
+			n += 1
+			note(listScroll, "No plugins yet. Create one, or import a plugin someone shared with you.", n)
+		end
+		for _, p in ipairs(store.list) do
+			n += 1
+			buildCard(p, n)
+		end
+	end
+
+	createBtn.Activated:Connect(function() openEditor(nil) end)
+	importBtn.Activated:Connect(function() openImport() end)
+
+	-- ── editor view (create / edit) ────────────────────────────────────────
+	local TEMPLATE = table.concat({
+		"-- My first NekoAdmin plugin.",
+		"-- Needs the permissions: Show notifications, Add commands.",
+		"",
+		"Neko.command(\"hello\", \"hello [name]\", \"Say hello\", function(args)",
+		"\tlocal who = args[1] or Neko.me().displayName",
+		"\tNeko.notify(\"Hello, \" .. who .. \"!\", \"ok\")",
+		"\treturn true, \"Said hello to \" .. who",
+		"end)",
+	}, "\n")
+	local API_REF = table.concat({
+		"Neko.notify(msg, \"ok\"|\"err\"|\"info\")        notify",
+		"Neko.command(name, usage, desc, fn)       commands",
+		"    fn(args) -> true|false, message",
+		"Neko.on(event, fn) -> stop()              events",
+		"    playerAdded playerRemoving chat",
+		"    characterAdded heartbeat",
+		"Neko.run(\"speed 50\")                      run",
+		"Neko.theme.set({ Accent = \"#ff66aa\" })    theme",
+		"Neko.theme.reset()",
+		"Neko.ui.button(label, fn)                 ui",
+		"Neko.ui.toggle(label, fn(on), default)",
+		"Neko.ui.label(text)",
+		"Neko.settings.get(key) / .set(key, v)     settings",
+		"Neko.save(key, value) / Neko.load(key)    storage",
+		"Neko.onDisable(fn)   Neko.me()   Neko.players()",
+		"print(...) writes to the Log tab.",
+	}, "\n")
+
+	local editState = { orig = nil, perms = {} }
+	local permSetters = {}
+	local eName, eAuthor, eVersion, eDesc, eCode, valBox, editTitle, editBody
+
+	local function renderChecks(box, results)
+		clearBody(box)
+		for i, r in ipairs(results) do checkRow(box, r.level, r.text, i) end
+	end
+
+	do
+		local back, ttl, body, bottom = scaffold(views.edit, "Create Plugin", "Cancel", true)
+		editTitle, editBody = ttl, body
+		back.Activated:Connect(function() showView("list") end)
+		local o = seq()
+		local function field(label, placeholder, height)
+			heading(body, label, o())
+			local tb, holder = textbox(body, placeholder, UDim2.new(1, -8, 0, height or 32))
+			holder.LayoutOrder = o()
+			return tb
+		end
+		eName = field("NAME", "My cool plugin")
+		eAuthor = field("AUTHOR", "Your name")
+		eVersion = field("VERSION", "1.0.0")
+		eDesc = field("DESCRIPTION", "What does it do?")
+
+		heading(body, "PERMISSIONS  (what the plugin is allowed to change)", o())
+		for _, pm in ipairs(PERMS) do
+			local _, set = permRow(body, pm, false, function(v) editState.perms[pm.id] = v end, o())
+			permSetters[pm.id] = set
+		end
+
+		heading(body, "CODE", o())
+		local codeHolder = make("Frame", { BackgroundColor3 = C.BG, Size = UDim2.new(1, -8, 0, 200), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = o() }, body)
+		round(codeHolder, 8)
+		stroke(codeHolder, C.Line, 1)
+		make("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, codeHolder)
+		eCode = make("TextBox", {
+			BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 180), AutomaticSize = Enum.AutomaticSize.Y,
+			Font = Enum.Font.Code, TextSize = IS_MOBILE and 13 or 12, TextColor3 = C.Text,
+			PlaceholderText = "-- write your plugin here", PlaceholderColor3 = C.Sub,
+			Text = "", ClearTextOnFocus = false, MultiLine = true, TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+		}, codeHolder)
+
+		heading(body, "CHECKS", o())
+		valBox = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = o() }, body)
+		make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, valBox)
+
+		heading(body, "API CHEAT SHEET", o())
+		local ref = make("Frame", { BackgroundColor3 = C.Panel, Size = UDim2.new(1, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = o() }, body)
+		round(ref, 8)
+		stroke(ref, C.Line, 1, 0.5)
+		make("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, ref)
+		text(ref, API_REF, 11, C.Sub, Enum.Font.Code, { Size = UDim2.new(1, 0, 0, 14), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top })
+
+		local saveB = iconButton(bottom, "check", "Save Plugin", C.Accent, UDim2.new(0.5, -3, 1, 0), nil, C.BG)
+		local valB = iconButton(bottom, "magnifier", "Validate", C.Panel2, UDim2.new(0.5, -3, 1, 0))
+		saveB.LayoutOrder, valB.LayoutOrder = 1, 2
+
+		local function formRecord()
+			local perms, granted = {}, {}
+			for _, pm in ipairs(PERMS) do
+				if editState.perms[pm.id] then
+					perms[#perms + 1] = pm.id
+					granted[pm.id] = true
+				end
+			end
+			local author = trim(eAuthor.Text)
+			local ver = trim(eVersion.Text)
+			return {
+				id = editState.orig and editState.orig.id or "draft",
+				name = trim(eName.Text):sub(1, 40),
+				author = (author ~= "" and author or player.Name):sub(1, 40),
+				version = (ver ~= "" and ver or "1.0.0"):sub(1, 16),
+				description = trim(eDesc.Text):sub(1, 200),
+				code = eCode.Text,
+				permissions = perms,
+				granted = granted,
+			}
+		end
+
+		valB.Activated:Connect(function()
+			local rec = formRecord()
+			if rec.code:match("^%s*$") then notify("Write some code first", "err") return end
+			renderChecks(valBox, analyze(rec))
+			task.defer(function()
+				body.CanvasPosition = Vector2.new(0, body.AbsoluteCanvasSize.Y)
+			end)
+		end)
+
+		saveB.Activated:Connect(function()
+			local rec = formRecord()
+			if rec.name == "" then notify("Give the plugin a name first", "err") return end
+			if rec.code:match("^%s*$") then notify("Write some code first", "err") return end
+			if #rec.code > MAX_CODE then notify("The code is too long (max " .. MAX_CODE .. " characters)", "err") return end
+			local orig = editState.orig
+			local wasOn = orig and runtimes[orig.id] ~= nil
+			if orig then
+				disablePlugin(orig)
+				orig.name, orig.author, orig.version, orig.description = rec.name, rec.author, rec.version, rec.description
+				orig.code, orig.permissions, orig.granted = rec.code, rec.permissions, rec.granted
+				rec = orig
+			else
+				rec.id = uniqueId(rec.name)
+				rec.enabled = false
+				table.insert(store.list, rec)
+			end
+			info[rec.id] = nil
+			if wasOn then enablePlugin(rec) end
+			persist()
+			refresh()
+			showView("list")
+			local bad
+			for _, r in ipairs(analyze(rec)) do
+				if r.level == "bad" and r.text:find("^Syntax") then bad = r.text end
+			end
+			if bad then notify("Saved, but: " .. bad:sub(1, 90), "err")
+			else notify("Saved " .. rec.name, "ok") end
+		end)
+	end
+
+	openEditor = function(p)
+		editState.orig = p
+		editTitle.Text = p and "Edit Plugin" or "Create Plugin"
+		eName.Text = p and p.name or ""
+		eAuthor.Text = p and p.author or player.Name
+		eVersion.Text = p and p.version or "1.0.0"
+		eDesc.Text = p and p.description or ""
+		eCode.Text = p and p.code or TEMPLATE
+		for id, set in pairs(permSetters) do
+			local on
+			if p then on = p.granted[id] == true else on = (id == "notify" or id == "commands") end
+			editState.perms[id] = on
+			set(on)
+		end
+		clearBody(valBox)
+		editBody.CanvasPosition = Vector2.new(0, 0)
+		showView("edit")
+	end
+
+	-- ── review view (what the plugin is allowed to modify, before installing) ──
+	local review = { plugin = nil, grants = {} }
+	local rvBody, rvTitle, rvInstall, rvInstallOn
+	local function install(enable)
+		local np = review.plugin
+		if not np then return end
+		local granted = {}
+		for id, v in pairs(review.grants) do
+			if v then granted[id] = true end
+		end
+		local rec = {
+			id = np.id, name = np.name, author = np.author, version = np.version, description = np.description,
+			code = np.code, permissions = np.permissions, granted = granted, enabled = false,
+		}
+		local existing = find(np.id)
+		if existing then
+			if runtimes[existing.id] then enable = true end
+			disablePlugin(existing)
+			for i, q in ipairs(store.list) do
+				if q.id == np.id then store.list[i] = rec end
+			end
+		else
+			table.insert(store.list, rec)
+		end
+		info[rec.id] = nil
+		local ok = true
+		if enable then ok = enablePlugin(rec) end
+		persist()
+		refresh()
+		showView("list")
+		if enable and not ok then notify("Installed " .. rec.name .. ", but it couldn't start. The card shows why.", "err")
+		else notify((existing and "Updated " or "Installed ") .. rec.name .. (enable and " and enabled it" or ""), "ok") end
+		review.plugin = nil
+	end
+
+	do
+		local back, ttl, body, bottom = scaffold(views.review, "Review Plugin", "Cancel", true)
+		rvBody, rvTitle = body, ttl
+		back.Activated:Connect(function() showView("import") end)
+		rvInstall = iconButton(bottom, "import", "Install", C.Panel2, UDim2.new(0.5, -3, 1, 0))
+		rvInstallOn = iconButton(bottom, "power", "Install & Enable", C.Accent, UDim2.new(0.5, -3, 1, 0), nil, C.BG)
+		rvInstall.LayoutOrder, rvInstallOn.LayoutOrder = 1, 2
+		rvInstall.Activated:Connect(function() install(false) end)
+		rvInstallOn.Activated:Connect(function() install(true) end)
+	end
+
+	local function openReview(np)
+		local existing = find(np.id)
+		review.plugin = np
+		review.grants = {}
+		for _, id in ipairs(np.permissions) do
+			review.grants[id] = PERM_BY_ID[id].risk < 4
+		end
+		clearBody(rvBody)
+		local o = seq()
+
+		local idc = make("Frame", { BackgroundColor3 = C.Panel, Size = UDim2.new(1, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = o() }, rvBody)
+		round(idc, 8)
+		stroke(idc, C.Accent, 1.5, 0.3)
+		make("UIPadding", { PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, idc)
+		make("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, idc)
+		text(idc, np.name, 15, C.Text, Enum.Font.GothamBlack, { Size = UDim2.new(1, 0, 0, 20), LayoutOrder = 1, TextTruncate = Enum.TextTruncate.AtEnd })
+		text(idc, "by " .. np.author .. "  ·  v" .. np.version, 11, C.Sub, Enum.Font.GothamMedium, { Size = UDim2.new(1, 0, 0, 14), LayoutOrder = 2 })
+		if np.description ~= "" then
+			text(idc, np.description, 12, C.Text, Enum.Font.GothamMedium, { Size = UDim2.new(1, 0, 0, 14), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, LayoutOrder = 3 })
+		end
+		if existing then
+			text(idc, ("This replaces your installed copy: '%s' by %s (v%s)."):format(existing.name, existing.author, existing.version), 11, C.Warn, Enum.Font.GothamMedium, {
+				Size = UDim2.new(1, 0, 0, 14), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, LayoutOrder = 4,
+			})
+		end
+
+		heading(rvBody, "WHAT IT CAN CHANGE", o())
+		if #np.permissions == 0 then
+			note(rvBody, "It asks for no special access. It can only run sandboxed code and print to the Log tab.", o())
+		else
+			note(rvBody, "Switch off anything you don't want it to have. Blocked calls simply fail.", o())
+			for _, id in ipairs(np.permissions) do
+				permRow(rvBody, PERM_BY_ID[id], review.grants[id], function(v) review.grants[id] = v end, o())
+			end
+		end
+
+		heading(rvBody, "CODE CHECKS", o())
+		for _, r in ipairs(analyze(np)) do checkRow(rvBody, r.level, r.text, o()) end
+
+		heading(rvBody, "CODE PREVIEW  (read it before you trust it)", o())
+		local pv = make("Frame", { BackgroundColor3 = C.BG, Size = UDim2.new(1, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = o() }, rvBody)
+		round(pv, 8)
+		stroke(pv, C.Line, 1)
+		make("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, pv)
+		local shown = np.code:sub(1, 6000)
+		if #np.code > 6000 then shown = shown .. ("\n\n… %d more characters not shown"):format(#np.code - 6000) end
+		make("TextBox", {
+			BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 40), AutomaticSize = Enum.AutomaticSize.Y,
+			Font = Enum.Font.Code, TextSize = IS_MOBILE and 12 or 11, TextColor3 = C.Sub,
+			Text = shown, TextEditable = false, ClearTextOnFocus = false, MultiLine = true, TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+		}, pv)
+
+		rvBody.CanvasPosition = Vector2.new(0, 0)
+		showView("review")
+	end
+
+	-- ── import view ────────────────────────────────────────────────────────
+	local importBox, importErr, importFiles
+	do
+		local back, ttl, body, bottom = scaffold(views.import, "Import Plugin", "Back", true)
+		back.Activated:Connect(function() showView("list") end)
+		local o = seq()
+		note(body, "Paste the plugin text someone sent you, or type the name of a plugin file saved in your workspace (for example coolplugin.nekoplugin). You'll see exactly what it can change before anything is installed.", o())
+		local holder = make("Frame", { BackgroundColor3 = C.BG, Size = UDim2.new(1, -8, 0, 130), LayoutOrder = o() }, body)
+		round(holder, 8)
+		stroke(holder, C.Line, 1)
+		importBox = make("TextBox", {
+			BackgroundTransparency = 1, Size = UDim2.new(1, -20, 1, -16), Position = UDim2.fromOffset(10, 8),
+			Font = Enum.Font.Code, TextSize = IS_MOBILE and 13 or 12, TextColor3 = C.Text,
+			PlaceholderText = "Paste plugin text or a file name here", PlaceholderColor3 = C.Sub,
+			Text = "", ClearTextOnFocus = false, MultiLine = true, TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+		}, holder)
+		importErr = text(body, "", 12, C.Danger, Enum.Font.GothamMedium, {
+			Size = UDim2.new(1, -8, 0, 16), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, LayoutOrder = o(), Visible = false,
+		})
+		importFiles = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = o() }, body)
+		make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, importFiles)
+
+		local go = iconButton(bottom, "magnifier", "Review Plugin", C.Accent, UDim2.new(1, 0, 1, 0), nil, C.BG)
+		go.Activated:Connect(function()
+			local np, err = readSource(importBox.Text)
+			if not np then
+				importErr.Text = err
+				importErr.Visible = true
+				return
+			end
+			importErr.Visible = false
+			openReview(np)
+		end)
+	end
+
+	openImport = function()
+		importBox.Text = ""
+		importErr.Visible = false
+		clearBody(importFiles)
+		if typeof(listfiles) == "function" then
+			local ok, files = pcall(listfiles, FOLDER)
+			if ok and type(files) == "table" then
+				local names = {}
+				for _, f in ipairs(files) do
+					local nm = tostring(f):match("([^/\\]+)$")
+					if nm and nm:lower():find("%.nekoplugin$") then names[#names + 1] = nm end
+				end
+				table.sort(names)
+				if #names > 0 then
+					text(importFiles, "FOUND IN " .. FOLDER:upper() .. "/", 11, C.Sub, Enum.Font.GothamBold, { Size = UDim2.new(1, -8, 0, 20), LayoutOrder = 0 })
+					for i, nm in ipairs(names) do
+						if i > 8 then break end
+						local fb = button(importFiles, nm, C.Panel2, UDim2.new(1, -8, 0, 28))
+						fb.LayoutOrder = i
+						fb.TextXAlignment = Enum.TextXAlignment.Left
+						make("UIPadding", { PaddingLeft = UDim.new(0, 10) }, fb)
+						fb.Activated:Connect(function()
+							importBox.Text = nm
+							importErr.Visible = false
+						end)
+					end
+				end
+			end
+		end
+		showView("import")
+	end
+
+	-- ── export view ────────────────────────────────────────────────────────
+	local exportBox, exportInfo, exportTitle, exportCopy
+	do
+		local back, ttl, body, bottom = scaffold(views.export, "Export Plugin", "Back", true)
+		exportTitle = ttl
+		back.Activated:Connect(function() showView("list") end)
+		local o = seq()
+		exportInfo = note(body, "", o())
+		local holder = make("Frame", { BackgroundColor3 = C.BG, Size = UDim2.new(1, -8, 0, 150), LayoutOrder = o() }, body)
+		round(holder, 8)
+		stroke(holder, C.Line, 1)
+		exportBox = make("TextBox", {
+			BackgroundTransparency = 1, Size = UDim2.new(1, -20, 1, -16), Position = UDim2.fromOffset(10, 8),
+			Font = Enum.Font.Code, TextSize = IS_MOBILE and 12 or 11, TextColor3 = C.Sub,
+			Text = "", TextEditable = false, ClearTextOnFocus = false, MultiLine = true, TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+		}, holder)
+		note(body, "Send this text or file to a friend. They open Plugins, press Import Plugin, paste it in and review what it can change.", o())
+
+		local canCopy = typeof(setclipboard) == "function"
+		exportCopy = iconButton(bottom, "copy", canCopy and "Copy" or "Select all", C.Accent, UDim2.new(1, 0, 1, 0), nil, C.BG)
+		exportCopy.Activated:Connect(function()
+			if canCopy and pcall(setclipboard, exportBox.Text) then
+				notify("Plugin copied to your clipboard", "ok")
+			else
+				exportBox.TextEditable = true
+				exportBox:CaptureFocus()
+				exportBox.CursorPosition = #exportBox.Text + 1
+				exportBox.SelectionStart = 1
+				notify("Selected. Copy it with your keyboard.", "info")
+			end
+		end)
+	end
+
+	openExport = function(p)
+		local text_ = serialize(p)
+		exportTitle.Text = "Export " .. p.name
+		exportBox.Text = text_
+		exportBox.TextEditable = false
+		local path
+		if typeof(writefile) == "function" then
+			local target = FOLDER .. "/" .. p.id .. EXT
+			pcall(function()
+				if typeof(isfolder) == "function" and typeof(makefolder) == "function" and not isfolder(FOLDER) then makefolder(FOLDER) end
+			end)
+			if pcall(writefile, target, text_) then
+				path = target
+			elseif pcall(writefile, p.id .. EXT, text_) then
+				path = p.id .. EXT
+			end
+		end
+		local copied = typeof(setclipboard) == "function" and pcall(setclipboard, text_)
+		local lines = {}
+		if path then lines[#lines + 1] = "Saved as " .. path .. " in your workspace folder." end
+		if copied then lines[#lines + 1] = "Copied to your clipboard." end
+		if #lines == 0 then lines[1] = "This environment can't save files or use the clipboard, so copy the text below by hand." end
+		exportInfo.Text = table.concat(lines, "  ")
+		showView("export")
+		if path or copied then notify("Exported " .. p.name, "ok") end
+	end
+
+	-- ── command rows for plugin commands & lifecycle hooks ─────────────────
+	NX.pluginsBoot = function()
+		if shuttingDown then return end
+		local changed = false
+		for _, p in ipairs(store.list) do
+			if p.enabled then
+				if not enablePlugin(p) then
+					if RUNTIME_OK then
+						changed = true
+						notify("Plugin '" .. p.name .. "' couldn't start and was turned off", "err")
+					end
+				end
+			end
+		end
+		if changed then persist() end
+		refresh()
+	end
+	NX.pluginsShutdown = function()
+		for _, p in ipairs(store.list) do
+			local was = p.enabled
+			disablePlugin(p)
+			p.enabled = was
+		end
+	end
+
+	page:GetPropertyChangedSignal("Visible"):Connect(function()
+		if page.Visible then refresh() end
+	end)
+	showView("list")
+	refresh()
+end
+
 addPage("User", "Your Roblox account, server and character info", userPage)
 addPage("Players", "Inspect, teleport to and spectate players", playersPage)
 addPage("Tools", "Movement, visuals and world tweaks (just for you)", toolsPage)
 addPage("Favorites", "Pinned tools and commands, plus saved presets", favPage)
 addPage("Places", "Save waypoints and teleport back to them", placesPage)
 addPage("Commands", "Everything you can type in the bar or chat", cmdPage)
+addPage("Plugins", "Create, import and share plugins that change how Neko works", NX.pluginsPage)
 addPage("Server", "Ping, FPS and details about this server", serverPage)
 addPage("Log", "What you've done this session", logPage)
 addPage("What's added?", "Everything new in each update", NX.changelogPage)
@@ -6327,6 +7818,7 @@ closeBtn.Activated:Connect(function() setOpenState(false) end)
 local closeLuaButton = button(setScroll, "Close Lua", C.Danger, UDim2.new(1, -8, 0, 34))
 NX.teardown = function()
 	if shuttingDown then return end
+	if NX.pluginsShutdown then pcall(NX.pluginsShutdown) end
 	for _, key in ipairs(S.Keys) do
 		if toggles[key] then toggles[key](false) end
 	end
@@ -6363,7 +7855,9 @@ end
 if toggleTarget.custom then applyImage(toggleTarget, ASSETS.ToggleIcon, true) end
 if normId(ASSETS.Background) then setBackground(ASSETS.Background) end
 
-print("[NekoAdmin] ♥ v2.1 loaded (one-file edition)")
+if NX.pluginsBoot then NX.pluginsBoot() end
+
+print("[NekoAdmin] ♥ v2.2 loaded (one-file edition)")
 
 end
 
