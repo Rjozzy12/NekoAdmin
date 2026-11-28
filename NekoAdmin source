@@ -98,7 +98,7 @@ local ASSETS = {
 
 local TITLE = "NekoAdmin"
 local CREDIT = "Rjozzy12 · Developer"
-local STATUS_LABEL = TITLE .. " · Beta"
+local STATUS_LABEL = TITLE .. " · Latest!"
 local TOGGLE_KEY = Enum.KeyCode.F2
 local WATERMARK_KEY = Enum.KeyCode.F3
 local FLY_SPEED = 70
@@ -118,6 +118,7 @@ do
 end
 
 local CFG = { Sounds = true, Toasts = true, ToastTime = 3.2, MaxToasts = 5, LogTime = true, EscClose = true }
+CFG.Anim = NX.load("Anim", { on = true }).on ~= false
 
 local function normId(v)
 	local n = tostring(v or ""):match("%d+")
@@ -179,8 +180,33 @@ local function stroke(o, color, thickness, transparency)
 	}, o)
 end
 
+local activeTweens = setmetatable({}, { __mode = "k" })
 local function tween(o, t, props, style, dir)
-	TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props):Play()
+	if not CFG.Anim then
+		for k, v in pairs(props) do pcall(function() o[k] = v end) end
+		return
+	end
+	local act = activeTweens[o]
+	if not act then
+		act = {}
+		activeTweens[o] = act
+	end
+	for k in pairs(props) do
+		local old = act[k]
+		if old then
+			old:Cancel()
+			act[k] = nil
+		end
+	end
+	local tw = TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props)
+	for k in pairs(props) do act[k] = tw end
+	tw.Completed:Connect(function()
+		for k in pairs(props) do
+			if act[k] == tw then act[k] = nil end
+		end
+		if next(act) == nil and activeTweens[o] == act then activeTweens[o] = nil end
+	end)
+	tw:Play()
 end
 
 local function text(parent, str, size, color, font, props)
@@ -212,6 +238,10 @@ local function button(parent, str, color, size, pos)
 	b.MouseEnter:Connect(function() tween(b, 0.12, { BackgroundColor3 = (b:GetAttribute("BaseColor") or color):Lerp(Color3.new(1, 1, 1), 0.2) }) end)
 	b.MouseLeave:Connect(function() tween(b, 0.12, { BackgroundColor3 = b:GetAttribute("BaseColor") or color }) end)
 	b.Activated:Connect(function() uiSound("Click") end)
+	local press = make("UIScale", { Scale = 1 }, b)
+	b.MouseButton1Down:Connect(function() tween(press, 0.08, { Scale = 0.95 }) end)
+	b.MouseButton1Up:Connect(function() tween(press, 0.2, { Scale = 1 }, Enum.EasingStyle.Back) end)
+	b.MouseLeave:Connect(function() if press.Scale ~= 1 then tween(press, 0.12, { Scale = 1 }) end end)
 	return b
 end
 
@@ -388,7 +418,7 @@ local function notify(msg, kind)
 		TextYAlignment = Enum.TextYAlignment.Center,
 	})
 
-	tween(t, 0.2, { Position = UDim2.fromOffset(0, 0) })
+	tween(t, 0.32, { Position = UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Back)
 	uiSound("Notify")
 	task.delay(CFG.ToastTime, function()
 		if not t.Parent then return end
@@ -680,6 +710,7 @@ do
 			acc += dt
 			if acc >= 0.5 then
 				fps = math.floor(frames / acc + 0.5)
+				NX.fps = fps
 				frames, acc = 0, 0
 			end
 		end))
@@ -703,27 +734,33 @@ do
 		return ("%d:%02d:%02d"):format(s // 3600, (s % 3600) // 60, s % 60)
 	end
 
+	local function setT(l, v) if l.Text ~= v then l.Text = v end end
+	local function setC(l, c) if l.TextColor3 ~= c then l.TextColor3 = c end end
 	task.spawn(function()
 		while gui.Parent and not shuttingDown do
-			local okp, p = pcall(function() return player:GetNetworkPing() end)
-			local ping = okp and math.floor(p * 2000 + 0.5) or 0
-			local count = #Players:GetPlayers()
-			local fpsCol = fps >= 50 and C.Good or (fps >= 30 and C.Warn or C.Danger)
-			local pingCol = ping < 80 and C.Good or (ping < 150 and C.Warn or C.Danger)
+			if not wm.Visible then
+				task.wait(1)
+			else
+				local okp, p = pcall(function() return player:GetNetworkPing() end)
+				local ping = okp and math.floor(p * 2000 + 0.5) or 0
+				local count = #Players:GetPlayers()
+				local fpsCol = fps >= 50 and C.Good or (fps >= 30 and C.Warn or C.Danger)
+				local pingCol = ping < 80 and C.Good or (ping < 150 and C.Warn or C.Danger)
 
-			wmSub.Text = ("%d FPS  ·  %d ms  ·  %d/%d players"):format(fps, ping, count, Players.MaxPlayers)
-			wmRows.fps.Text = fps .. " FPS"
-			wmRows.fps.TextColor3 = fpsCol
-			wmRows.ping.Text = ping .. " ms"
-			wmRows.ping.TextColor3 = pingCol
-			wmRows.players.Text = ("%d / %d"):format(count, Players.MaxPlayers)
-			wmRows.job.Text = game.JobId ~= "" and game.JobId or "Studio (no JobId)"
-			wmRows.place.Text = placeName
-			wmRows.placeId.Text = game.PlaceId == 0 and "0 (unpublished)" or tostring(game.PlaceId)
-			wmRows.uptime.Text = fmtTime(workspace.DistributedGameTime)
-			wmRows.mem.Text = ("%d MB"):format(math.floor(StatsService:GetTotalMemoryUsageMb()))
-			wmRows.type.Text = sessionContext()
-			task.wait(0.5)
+				setT(wmSub, ("%d FPS  ·  %d ms  ·  %d/%d players"):format(fps, ping, count, Players.MaxPlayers))
+				setT(wmRows.fps, fps .. " FPS")
+				setC(wmRows.fps, fpsCol)
+				setT(wmRows.ping, ping .. " ms")
+				setC(wmRows.ping, pingCol)
+				setT(wmRows.players, ("%d / %d"):format(count, Players.MaxPlayers))
+				setT(wmRows.job, game.JobId ~= "" and game.JobId or "Studio (no JobId)")
+				setT(wmRows.place, placeName)
+				setT(wmRows.placeId, game.PlaceId == 0 and "0 (unpublished)" or tostring(game.PlaceId))
+				setT(wmRows.uptime, fmtTime(workspace.DistributedGameTime))
+				setT(wmRows.mem, ("%d MB"):format(math.floor(StatsService:GetTotalMemoryUsageMb())))
+				setT(wmRows.type, sessionContext())
+				task.wait(0.5)
+			end
 		end
 	end)
 
@@ -3034,6 +3071,7 @@ do
 	local EAR_SCALE = IS_MOBILE and 0.8 or 1
 	local EAR_W, EAR_H = 90, 64
 	local EAR_LEAN = 20
+	local earRows, earPoms, earBoxes = {}, {}, {}
 
 	local function triangle(parent, tipX, tipY, baseL, baseR, baseY, color)
 		local rows = math.max(1, math.ceil((baseY - tipY) / 2))
@@ -3042,11 +3080,14 @@ do
 			local t = (i + 0.5) / rows
 			local l = tipX + (baseL - tipX) * t
 			local r = tipX + (baseR - tipX) * t
-			make("Frame", {
+			local x, y = math.floor(l), math.floor(tipY + rowH * i)
+			local f = make("Frame", {
 				BackgroundColor3 = color, BorderSizePixel = 0,
-				Position = UDim2.fromOffset(math.floor(l), math.floor(tipY + rowH * i)),
+				Position = UDim2.fromOffset(x, y),
 				Size = UDim2.fromOffset(math.max(2, math.ceil(r - l)), math.ceil(rowH) + 1),
 			}, parent)
+			local h = math.clamp(1 - (tipY + rowH * (i + 0.5)) / EAR_H, 0, 1)
+			table.insert(earRows, { f = f, x = x, y = y, w = h ^ 1.6 })
 		end
 	end
 
@@ -3094,24 +3135,51 @@ do
 		}, box)
 		round(pom, 11)
 		stroke(pom, Color3.fromRGB(205, 210, 220), 1.5, 0.15)
+		table.insert(earPoms, { f = pom, x = tipX, w = (1 - 5 / EAR_H) ^ 1.6 })
 
 		box:SetAttribute("NoRecolor", true)
 		for _, d in ipairs(box:GetDescendants()) do d:SetAttribute("NoRecolor", true) end
 		table.insert(NX.decor, box)
-
-		task.spawn(function()
-			while not shuttingDown do
-				task.wait(3 + math.random() * 5)
-				if not shuttingDown and box.Visible and win.Visible then
-					tween(box, 0.07, { Rotation = (left and -1 or 1) * 7 })
-					task.wait(0.09)
-					tween(box, 0.14, { Rotation = 0 }, Enum.EasingStyle.Back)
-				end
-			end
-		end)
+		table.insert(earBoxes, box)
 	end
 	addEar(true)
 	addEar(false)
+
+	local sway, swayVel, swayApplied, lastX = 0, 0, 0, nil
+	local function applySway(s)
+		for _, r in ipairs(earRows) do
+			r.f.Position = UDim2.fromOffset(r.x + math.floor(s * r.w + 0.5), r.y)
+		end
+		for _, p in ipairs(earPoms) do
+			p.f.Position = UDim2.fromOffset(p.x + s * p.w, 5)
+		end
+		swayApplied = s
+	end
+	trackConnection(RunService.Heartbeat:Connect(function(dt)
+		if shuttingDown then return end
+		local leftBox = earBoxes[1]
+		if not (leftBox and leftBox.Visible and win.Visible) then
+			lastX = nil
+			sway, swayVel = 0, 0
+			if swayApplied ~= 0 then applySway(0) end
+			return
+		end
+		local x = win.AbsolutePosition.X
+		local target = 0
+		if lastX and dt > 0 then
+			target = math.clamp(-((x - lastX) / dt) * 0.012, -16, 16)
+		end
+		lastX = x
+		local step = math.min(dt, 1 / 30)
+		swayVel += ((target - sway) * 220 - swayVel * 16) * step
+		sway += swayVel * step
+		if math.abs(sway) < 0.04 and math.abs(swayVel) < 0.2 and math.abs(target) < 0.04 then
+			sway, swayVel = 0, 0
+		end
+		if math.abs(sway - swayApplied) >= 0.05 or (sway == 0 and swayApplied ~= 0) then
+			applySway(sway)
+		end
+	end))
 
 	local snow = make("Frame", {
 		Name = "Snow", BackgroundTransparency = 1, ClipsDescendants = true,
@@ -3600,7 +3668,7 @@ local function toggleRow(parent, key, name, desc, apply, initial)
 			knob.Position = pos
 		else
 			tween(pill, 0.15, { BackgroundColor3 = colour })
-			tween(knob, 0.15, { Position = pos })
+			tween(knob, 0.24, { Position = pos }, Enum.EasingStyle.Back)
 		end
 	end
 	local function set(v)
@@ -5079,74 +5147,26 @@ logSink("♥ Neko Admin ready. Welcome, " .. player.DisplayName .. "!")
 do
 	NX.changelog = {
 		{
-			version = "v2.2", title = "Plugins update", date = "28 Nov 2026", latest = true,
+			version = "v2.3", title = "Speed & style update", date = "28 Nov 2026", latest = true,
 			groups = {
-				{ "New tab", {
-					{ "Plugins tab", "Create, edit, import, export, enable/disable and remove plugins. Plugins are small Lua scripts that change or extend Neko." },
-					{ "Share plugins", "Export saves a .nekoplugin file and copies it. Anyone can press Import Plugin to add it." },
+				{ "Performance", {
+					{ "Lighter background work", "The watermark sleeps while hidden, only changed text is redrawn, and the two FPS counters were merged into one." },
+					{ "Smarter animations", "A new animation never fights an older one on the same button or panel, so quick clicking stays smooth." },
 				} },
-				{ "Safety", {
-					{ "Permission review", "Before anything is installed you see what the plugin can change, switch each permission off, and read its code." },
-					{ "Sandbox", "Plugins only get the access you allowed. Full Roblox access is off unless you switch it on." },
-					{ "Code checks", "A syntax check plus a scan for risky calls like web requests, file access and raw game access." },
+				{ "Animations", {
+					{ "Tab slide-in", "Pages slide up and the tab marker pops in when you switch tabs." },
+					{ "Press and spring", "Buttons squish when pressed, switches bounce, and notifications spring in." },
+					{ "Animation switch", "Turn animations off in the Themes tab for the lightest possible panel." },
 				} },
-				{ "Plugin API", {
-					{ "What plugins can do", "Add ;commands, react to game events, recolor the panel, add buttons and switches, and save their own data." },
+				{ "New tabs", {
+					{ "Home", "A dashboard with one-tap toggles and a live FPS, ping and player count." },
+					{ "Macros", "Save a chain of commands as one button, or run it with ;macro name. Comes with ready-made templates that explain each command." },
+					{ "Templates", "Ready-made plugins you can start from in one tap." },
+					{ "Themes", "Accent colors, panel styles and animation switches." },
 				} },
-			},
-		},
-		{
-			version = "v2.1", title = "Toolbox update", date = "28 Nov 2026",
-			groups = {
-				{ "New toggles (Tools tab)", {
-					{ "Distance Tags", "Shows each player's name and how far away they are, above their head." },
-					{ "Item ESP", "Highlights tools lying around the map through walls." },
-					{ "Anti-Void", "Sends you back to your last safe spot if you fall out of the map." },
-					{ "Return on Death", "Respawn right where you died instead of at spawn." },
-					{ "Air Walk", "Walk on an invisible platform. Jump to climb higher, hold Ctrl to drop down." },
-					{ "Time Cycle", "Makes the sky run through day and night (only you see it)." },
-					{ "Auto Clicker", "Clicks the middle of your screen over and over." },
-					{ "FPS Unlock", "Raises your FPS cap. Needs an executor with setfpscap." },
-					{ "Walk Trail", "A glowing ribbon follows behind your character." },
-					{ "Auto Rejoin", "Rejoins for you automatically if you get disconnected." },
-				} },
-				{ "New sliders and colours", {
-					{ "Brightness", "Change how bright the world is." },
-					{ "Exposure", "Make the whole screen lighter or darker." },
-					{ "Min Zoom", "Set how close the camera is allowed to get." },
-					{ "Time Cycle Speed", "How fast day and night pass." },
-					{ "Auto Click Speed", "Clicks per second for the Auto Clicker." },
-					{ "FPS Cap", "The FPS limit used by FPS Unlock." },
-					{ "Ambient light colour", "Tint the world's ambient light. Grey puts it back to normal." },
-					{ "Walk Trail colour", "Pick the colour of your trail." },
-				} },
-				{ "New buttons", {
-					{ "Teleport to spawn", "Jump to the map's spawn point." },
-					{ "Teleport to random player", "Land next to a random player." },
-					{ "Copy my position", "Copies your X, Y, Z (or shows it if copying isn't supported)." },
-					{ "Copy place ID", "Copies this game's place ID." },
-					{ "Server hop", "Hops to a different public server of this game." },
-				} },
-				{ "New commands", {
-					{ ";disttags  ;itemesp  ;antivoid  ;deathreturn  ;airwalk", "Toggle the matching tools from the command bar." },
-					{ ";timecycle  ;autoclick  ;fpsunlock  ;trail  ;autorejoin", "Toggle the rest of the new tools." },
-					{ ";brightness  ;cps  ;fpscap", "Set a value, e.g. ;cps 15" },
-					{ ";spawn  ;randomtp  ;copypos  ;hop", "Run the new buttons from the command bar." },
-				} },
-				{ "Players tab", {
-					{ "Player notes", "Write a private note on any player. It's saved and shown when you select them." },
-					{ "Player tags", "Tag a player as Friend, Watch or Blocked, or clear it for No tag. Tagged players get a coloured marker in the list." },
-				} },
-				{ "Settings", {
-					{ "Themes", "Pick NekoAdmin (the original look) or Neko Christmas. Neko Christmas is on by default, and your choice is remembered." },
-					{ "Layout mode", "Choose Auto, Mobile or Desktop for the menu layout instead of relying on detection." },
-					{ "Export / Import data", "Export your enabled favorites, presets, tags, notes, saved places and theme as text to share or back up, and import it on another device. Importing merges with what you already have." },
-					{ "Controller rumble", "A small rumble on button presses when a gamepad is connected. Can be turned off in Settings." },
-				} },
-				{ "Interface", {
-					{ "\"What's added?\" tab", "This page. Every update is listed here with what's new." },
-					{ "Search and Favorites", "All the new tools show up in Tools search and can be starred." },
-					{ "Restore local changes", "The new toggles are switched off by Restore local changes and Close Lua." },
+				{ "Plugins", {
+					{ "Simpler to make", "Pick a template, name it, Save. Permissions your code needs are switched on for you." },
+					{ "Easy plugins", "Write plugins in plain words like \"command hello\" and \"say Hello!\". No Lua needed. Lua plugins still work." },
 				} },
 			},
 		},
@@ -5825,23 +5845,16 @@ do
 	end)
 
 	local hist = {}
-	local acc, frames, cur = 0, 0, 60
-	trackConnection(RunService.RenderStepped:Connect(function(dt)
-		acc += dt
-		frames += 1
-		if acc >= 0.5 then
-			cur = frames / acc
-			acc, frames = 0, 0
-			table.insert(hist, cur)
-			if #hist > N then table.remove(hist, 1) end
-		end
-	end))
+	local cur = 60
 	local function fmtAge(sec)
 		sec = math.floor(sec)
 		return string.format("%d:%02d:%02d", sec // 3600, (sec % 3600) // 60, sec % 60)
 	end
 	task.spawn(function()
 		while gui.Parent and not shuttingDown do
+			cur = NX.fps or cur
+			table.insert(hist, cur)
+			if #hist > N then table.remove(hist, 1) end
 			if opened and serverPage.Visible then
 				vals["Players"].Text = #Players:GetPlayers() .. " / " .. Players.MaxPlayers
 				local okp, ping = pcall(function() return player:GetNetworkPing() * 2000 end)
@@ -5870,12 +5883,23 @@ end
 
 local pages = {}
 local function showPage(entry)
+	local fresh = not entry.Frame.Visible
 	for _, p in ipairs(pages) do
 		local on = (p == entry)
 		p.Frame.Visible = on
 		p.Bar.Visible = on
-		p.Label.TextColor3 = on and C.Text or C.Sub
-		p.Button.BackgroundTransparency = on and 0 or 1
+		if (p.On or false) ~= on then
+			p.On = on
+			tween(p.Label, 0.15, { TextColor3 = on and C.Text or C.Sub })
+			tween(p.Button, 0.15, { BackgroundTransparency = on and 0 or 1 })
+		end
+	end
+	if fresh and CFG.Anim then
+		local base = entry.BasePos or entry.Frame.Position
+		entry.Frame.Position = base + UDim2.fromOffset(0, 14)
+		tween(entry.Frame, 0.3, { Position = base }, Enum.EasingStyle.Quint)
+		entry.Bar.Size = entry.BarFrom
+		tween(entry.Bar, 0.28, { Size = entry.BarSize }, Enum.EasingStyle.Back)
 	end
 	pageTitle.Text = entry.Name
 	pageSub.Text = entry.Subtitle
@@ -5884,6 +5908,15 @@ local function showPage(entry)
 			- (navList.AbsoluteSize.X - entry.Button.AbsoluteSize.X) / 2
 		local maxX = math.max(0, navList.AbsoluteCanvasSize.X - navList.AbsoluteSize.X)
 		tween(navList, 0.2, { CanvasPosition = Vector2.new(math.clamp(target, 0, maxX), 0) })
+	end
+end
+
+NX.goPage = function(name)
+	for _, e in ipairs(pages) do
+		if e.Name == name then
+			showPage(e)
+			return
+		end
 	end
 end
 
@@ -5909,7 +5942,11 @@ local function addPage(name, subtitle, frame)
 	local lbl = text(b, name, IS_MOBILE and 14 or 13, C.Sub, Enum.Font.GothamBold, IS_MOBILE
 		and { Position = UDim2.new(), Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center }
 		or { Position = UDim2.new(0, 16, 0, 0), Size = UDim2.new(1, -24, 1, 0) })
-	local entry = { Button = b, Bar = bar, Label = lbl, Frame = frame, Name = name, Subtitle = subtitle, TabW = tabW }
+	local entry = {
+		Button = b, Bar = bar, Label = lbl, Frame = frame, Name = name, Subtitle = subtitle, TabW = tabW,
+		BasePos = frame.Position, BarSize = bar.Size,
+		BarFrom = IS_MOBILE and UDim2.fromOffset(6, 3) or UDim2.fromOffset(3, 6),
+	}
 	table.insert(pages, entry)
 	b.Activated:Connect(function()
 		uiSound("Click")
@@ -5923,11 +5960,6 @@ local function addPage(name, subtitle, frame)
 	end)
 end
 
--- ════════════════════════════════════════════════════════════════════════════
---  PLUGINS  (create · edit · import · export · enable/disable · remove)
---  Plugins are small Lua scripts that run in a sandbox and can only touch what
---  the user approved when installing them.
--- ════════════════════════════════════════════════════════════════════════════
 do
 	local FOLDER, EXT, MAX_CODE = "NekoPlugins", ".nekoplugin", 60000
 	local PAL_KEYS = { "BG", "Side", "Panel", "Panel2", "Line", "Accent", "Accent2", "Text", "Sub", "Danger", "Good", "Warn" }
@@ -5935,7 +5967,6 @@ do
 	for _, k in ipairs(PAL_KEYS) do PAL_SET[k] = true end
 	local ORANGE = Color3.fromRGB(255, 150, 70)
 
-	-- What a plugin may ask for. risk: 1 low · 2 medium · 3 high · 4 full access
 	local PERMS = {
 		{ id = "notify",   risk = 1, title = "Show notifications",   desc = "Pop up toast messages on your screen." },
 		{ id = "commands", risk = 1, title = "Add commands",         desc = "Register new ;commands. It can never replace a built-in command." },
@@ -5953,7 +5984,6 @@ do
 		return (r >= 4 and C.Danger) or (r == 3 and ORANGE) or (r == 2 and C.Warn) or C.Good
 	end
 
-	-- Can this environment compile and sandbox plugin code at all?
 	local RUNTIME_OK, RUNTIME_WHY = false, nil
 	do
 		local ok, fn = pcall(function() return loadstring("return true") end)
@@ -5968,7 +5998,6 @@ do
 	local REAL_ENV
 	pcall(function() REAL_ENV = getfenv(1) end)
 
-	-- ── small helpers ──────────────────────────────────────────────────────
 	local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
 	local function copyTable(t)
 		local n = {}
@@ -5987,7 +6016,6 @@ do
 	end
 	local function hex(c) return c:ToHex() end
 
-	-- ── storage ────────────────────────────────────────────────────────────
 	local store = NX.load("Plugins", { list = {} })
 	if type(store.list) ~= "table" then store.list = {} end
 	do
@@ -6018,7 +6046,6 @@ do
 		return id
 	end
 
-	-- ── live recoloring (used by Neko.theme) ───────────────────────────────
 	local basePal = {}
 	for _, k in ipairs(PAL_KEYS) do basePal[k] = C[k] end
 
@@ -6089,7 +6116,6 @@ do
 		applyPalette(pal)
 	end
 
-	-- ── icons: drawn from plain frames, so no asset ids are needed ─────────
 	local function px(parent, cx, cy, w, h, rot, color, radius)
 		local f = make("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
@@ -6160,7 +6186,6 @@ do
 		return box
 	end
 
-	-- a button with an icon on the left and the label next to it
 	local function iconButton(parent, kind, label, color, size, pos, fg)
 		local b = button(parent, "", color, size, pos)
 		fg = fg or C.Text
@@ -6187,7 +6212,6 @@ do
 		return b, lbl, ic
 	end
 
-	-- on/off switch
 	local function pill(parent, state, pos, onColor, onChange)
 		onColor = onColor or C.Accent
 		local cur = state and true or false
@@ -6219,7 +6243,6 @@ do
 		return b, set
 	end
 
-	-- ── commands & error plumbing ──────────────────────────────────────────
 	local refresh
 	local pendingRefresh = false
 	local function requestRefresh()
@@ -6286,7 +6309,6 @@ do
 		end
 	end
 
-	-- ── the `Neko` object a plugin sees ────────────────────────────────────
 	local function buildApi(p, rt)
 		local function need(perm)
 			if not allowed(p, perm) then
@@ -6314,13 +6336,21 @@ do
 			if type(fn) == "function" then rt.cleanups[#rt.cleanups + 1] = fn end
 		end
 
-		function api.command(name, usage, desc, fn)
+		function api.command(name, a, b, c)
+			local usage, desc, fn
+			if type(a) == "function" then
+				fn = a
+			elseif type(b) == "function" then
+				desc, fn = a, b
+			else
+				usage, desc, fn = a, b, c
+			end
 			need("commands")
 			name = tostring(name or ""):lower()
 			if not name:match("^[%w_%-]+$") or #name > 24 then
 				error("command names may only use letters, numbers, _ and - (max 24 characters)", 2)
 			end
-			if type(fn) ~= "function" then error("Neko.command needs a function as its 4th argument", 2) end
+			if type(fn) ~= "function" then error("Neko.command needs a function, like Neko.command(\"hello\", function() ... end)", 2) end
 			local existing = COMMANDS[name]
 			if existing and not existing.Plugin then error("a built-in command named '" .. name .. "' already exists", 2) end
 			if existing and existing.Plugin ~= p.id then error("another plugin already added '" .. name .. "'", 2) end
@@ -6457,6 +6487,29 @@ do
 			if v == nil then return default end
 			return v
 		end
+		-- Simple names. These just call the longer ones above.
+		function api.say(msg) return api.notify(msg, "info") end
+		function api.button(label, fn) return api.ui.button(label, fn) end
+		function api.switch(label, fn, default) return api.ui.toggle(label, fn, default) end
+		function api.text(str) return api.ui.label(str) end
+		function api.accent(hex) return api.theme.set({ Accent = hex }) end
+		function api.onJoin(fn) return api.on("playerAdded", fn) end
+		function api.onLeave(fn) return api.on("playerRemoving", fn) end
+		function api.onChat(fn) return api.on("chat", fn) end
+		function api.onRespawn(fn) return api.on("characterAdded", fn) end
+		function api.every(seconds, fn)
+			need("events")
+			if type(fn) ~= "function" then error("Neko.every needs a function, like Neko.every(5, function() ... end)", 2) end
+			seconds = math.max(0.1, tonumber(seconds) or 1)
+			local acc = 0
+			return api.on("heartbeat", function(dt)
+				acc += dt
+				if acc >= seconds then
+					acc = 0
+					fn()
+				end
+			end)
+		end
 		return api
 	end
 
@@ -6508,7 +6561,191 @@ do
 		return env
 	end
 
-	-- ── turning plugins on and off ─────────────────────────────────────────
+	-- ===== Easy plugins: plain words that turn into Lua =====
+	local EASY_MARK = "^%s*[Ee]asy%s+[Pp]lugin"
+	local function easyToLua(code)
+		local function lq(s)
+			s = tostring(s):gsub("\\", "\\\\"):gsub('"', '\\"')
+			return '"' .. s .. '"'
+		end
+		local function interp(str)
+			local parts, pos = {}, 1
+			while true do
+				local a, b, name = str:find("{([%w_]+)}", pos)
+				if not a then break end
+				if a > pos then parts[#parts + 1] = lq(str:sub(pos, a - 1)) end
+				parts[#parts + 1] = "tostring(G(C, " .. lq(name) .. "))"
+				pos = b + 1
+			end
+			if pos <= #str then parts[#parts + 1] = lq(str:sub(pos)) end
+			if #parts == 0 then return '""' end
+			return table.concat(parts, " .. ")
+		end
+		local function numOf(s)
+			if tonumber(s) then return tostring(tonumber(s)) end
+			local name = s:match("^{([%w_]+)}$") or s:match("^([%a_][%w_]*)$")
+			if name then return "(tonumber(G(C, " .. lq(name) .. ")) or 0)" end
+			return nil
+		end
+		local function leftOf(s)
+			local name = s:match("^{([%w_]+)}$") or s:match("^([%a_][%w_]*)$")
+			if name then return "G(C, " .. lq(name) .. ")" end
+			return interp(s)
+		end
+		local function valueOf(s)
+			if tonumber(s) then return tostring(tonumber(s)) end
+			return interp(s)
+		end
+
+		local blocks = { { kind = "start", lines = {}, n = 0 } }
+		local cur = blocks[1]
+		local remembered, rememberOrder = {}, {}
+		local n = 0
+		for raw in (code .. "\n"):gmatch("([^\n]*)\n") do
+			n += 1
+			local line = raw:gsub("\r", ""):gsub("^%s+", ""):gsub("%s+$", "")
+			local lower = line:lower()
+			if line ~= "" and line:sub(1, 1) ~= "#" and not lower:match("^easy%s+plugin%s*$") then
+				local word, rest = line:match("^(%S+)%s*(.-)$")
+				word = word:lower()
+				local restLower = rest:lower()
+				if word == "command" then
+					local name = restLower:gsub("^;", "")
+					if not name:match("^[%w_%-]+$") or #name > 24 then
+						return nil, "line " .. n .. ": a command name can only use letters, numbers, - and _ (example: command hello)"
+					end
+					cur = { kind = "command", arg = name, lines = {}, n = n }
+					blocks[#blocks + 1] = cur
+				elseif word == "button" or word == "switch" then
+					if rest == "" then return nil, "line " .. n .. ": give the " .. word .. " a name (example: " .. word .. " My thing)" end
+					cur = { kind = word, arg = rest:sub(1, 40), lines = {}, n = n }
+					blocks[#blocks + 1] = cur
+				elseif word == "when" then
+					local kind
+					if restLower:match("^someone%s+join") then kind = "join"
+					elseif restLower:match("^someone%s+leave") or restLower:match("^someone%s+left") then kind = "leave"
+					elseif restLower:match("^i%s+chat") then kind = "chat"
+					elseif restLower:match("^i%s+respawn") then kind = "respawn" end
+					if not kind then
+						return nil, "line " .. n .. ": after 'when' use: someone joins, someone leaves, i chat or i respawn"
+					end
+					cur = { kind = kind, lines = {}, n = n }
+					blocks[#blocks + 1] = cur
+				elseif word == "every" then
+					local num, unit = restLower:match("^([%d%.]+)%s*(%a*)")
+					num = tonumber(num)
+					if not num then return nil, "line " .. n .. ": say how often (example: every 5 seconds)" end
+					if unit:sub(1, 3) == "min" then num = num * 60 end
+					cur = { kind = "every", arg = math.max(0.1, num), lines = {}, n = n }
+					blocks[#blocks + 1] = cur
+				elseif word == "on" and restLower == "start" then
+					cur = { kind = "start", lines = {}, n = n }
+					blocks[#blocks + 1] = cur
+				elseif word == "remember" then
+					local name = rest:match("^([%a_][%w_]*)$")
+					if not name then return nil, "line " .. n .. ": remember needs one name (example: remember score)" end
+					if not remembered[name] then
+						remembered[name] = true
+						rememberOrder[#rememberOrder + 1] = name
+					end
+				else
+					cur.lines[#cur.lines + 1] = { word = word, rest = rest, restLower = restLower, n = n }
+				end
+			end
+		end
+
+		local function action(l)
+			local w, rest = l.word, l.rest
+			local function saveAfter(name)
+				if remembered[name] then return " Neko.save(" .. lq(name) .. ", V[" .. lq(name) .. "])" end
+				return ""
+			end
+			if w == "say" then
+				return "Neko.say(" .. interp(rest) .. ")"
+			elseif w == "run" then
+				return "Neko.run(" .. interp(rest) .. ")"
+			elseif w == "text" then
+				return "Neko.text(" .. interp(rest) .. ")"
+			elseif w == "accent" then
+				if not rest:match("^#?%x%x%x%x%x%x$") then return nil, "accent needs a color like #55ccff" end
+				return "Neko.accent(" .. lq("#" .. rest:gsub("^#", "")) .. ")"
+			elseif w == "wait" then
+				local num = tonumber(l.restLower:match("^([%d%.]+)"))
+				if not num then return nil, "wait needs a number (example: wait 2 seconds)" end
+				return "wait(" .. num .. ")"
+			elseif w == "set" then
+				local name, value = rest:match("^([%a_][%w_]*)%s+[Tt][Oo]%s+(.+)$")
+				if not name then return nil, "use: set NAME to VALUE (example: set score to 0)" end
+				return "V[" .. lq(name) .. "] = " .. valueOf(value) .. saveAfter(name)
+			elseif w == "add" or w == "take" then
+				local amount, name = rest:match("^(%S+)%s+[%a]+%s+([%a_][%w_]*)$")
+				local expr = amount and numOf(amount)
+				if not expr then return nil, "use: " .. w .. " NUMBER " .. (w == "add" and "to" or "from") .. " NAME (example: " .. w .. " 1 " .. (w == "add" and "to" or "from") .. " score)" end
+				local sign = w == "add" and " + " or " - "
+				return "V[" .. lq(name) .. "] = (tonumber(V[" .. lq(name) .. "]) or 0)" .. sign .. expr .. saveAfter(name)
+			elseif w == "only" then
+				local cond = rest:match("^[Ii][Ff]%s+(.+)$")
+				if not cond then return nil, "use: only if {message} is hello" end
+				local a, b = cond:match("^(.-)%s+[Ii][Ss]%s+[Nn][Oo][Tt]%s+(.+)$")
+				if a then return "if tostring(" .. leftOf(a) .. ") == tostring(" .. valueOf(b) .. ") then return end" end
+				a, b = cond:match("^(.-)%s+[Ii][Ss]%s+[Mm][Oo][Rr][Ee]%s+[Tt][Hh][Aa][Nn]%s+(.+)$")
+				if a then return "if not ((tonumber(" .. leftOf(a) .. ") or 0) > (tonumber(" .. valueOf(b) .. ") or 0)) then return end" end
+				a, b = cond:match("^(.-)%s+[Ii][Ss]%s+[Ll][Ee][Ss][Ss]%s+[Tt][Hh][Aa][Nn]%s+(.+)$")
+				if a then return "if not ((tonumber(" .. leftOf(a) .. ") or 0) < (tonumber(" .. valueOf(b) .. ") or 0)) then return end" end
+				a, b = cond:match("^(.-)%s+[Cc][Oo][Nn][Tt][Aa][Ii][Nn][Ss]%s+(.+)$")
+				if a then return "if not string.find(string.lower(tostring(" .. leftOf(a) .. ")), string.lower(tostring(" .. valueOf(b) .. ")), 1, true) then return end" end
+				a, b = cond:match("^(.-)%s+[Ii][Ss]%s+(.+)$")
+				if a then return "if tostring(" .. leftOf(a) .. ") ~= tostring(" .. valueOf(b) .. ") then return end" end
+				return nil, "after 'only if' use: is, is not, contains, is more than or is less than"
+			end
+			return nil, "I don't know the word '" .. w .. "'. Try: say, run, set, add, take, wait, only if, accent, text"
+		end
+
+		local out = {
+			"local V = {}",
+			"V.me = Neko.me().displayName",
+			"local function G(C, k)",
+			"\tlocal v = C[k]",
+			"\tif v == nil then v = V[k] end",
+			"\tif v == nil then return \"\" end",
+			"\treturn v",
+			"end",
+		}
+		for _, name in ipairs(rememberOrder) do
+			out[#out + 1] = "V[" .. lq(name) .. "] = Neko.load(" .. lq(name) .. ", 0)"
+		end
+		local heads = {
+			command = function(b) return "Neko.command(" .. lq(b.arg) .. ", function(args)", "\tlocal C = { arg1 = args[1] or \"\", arg2 = args[2] or \"\", arg3 = args[3] or \"\", all = table.concat(args, \" \") }", "end)" end,
+			button = function(b) return "Neko.button(" .. lq(b.arg) .. ", function()", "\tlocal C = {}", "end)" end,
+			switch = function(b) return "Neko.switch(" .. lq(b.arg) .. ", function(on)", "\tlocal C = { state = on and \"on\" or \"off\" }", "end)" end,
+			join = function() return "Neko.onJoin(function(p)", "\tlocal C = { name = p.displayName, username = p.name }", "end)" end,
+			leave = function() return "Neko.onLeave(function(p)", "\tlocal C = { name = p.displayName, username = p.name }", "end)" end,
+			chat = function() return "Neko.onChat(function(m)", "\tlocal C = { message = m }", "end)" end,
+			respawn = function() return "Neko.onRespawn(function()", "\tlocal C = {}", "end)" end,
+			every = function(b) return "Neko.every(" .. b.arg .. ", function()", "\tlocal C = {}", "end)" end,
+			start = function() return "local function startup()", "\tlocal C = {}", "end\nstartup()" end,
+		}
+		for _, b in ipairs(blocks) do
+			if #b.lines > 0 or b.kind ~= "start" then
+				local top, init, bottom = heads[b.kind](b)
+				out[#out + 1] = top
+				out[#out + 1] = init
+				for _, l in ipairs(b.lines) do
+					local lua, err = action(l)
+					if not lua then return nil, "line " .. l.n .. ": " .. err end
+					out[#out + 1] = "\t" .. lua
+				end
+				out[#out + 1] = bottom
+			end
+		end
+		return table.concat(out, "\n")
+	end
+
+	local function luaOf(code)
+		if tostring(code):match(EASY_MARK) then return easyToLua(code) end
+		return code
+	end
+
 	local disablePlugin
 	local function enablePlugin(p)
 		if runtimes[p.id] then return true end
@@ -6518,7 +6755,13 @@ do
 			info[p.id].err = (RUNTIME_WHY or "Plugins can't run here") .. "."
 			return false
 		end
-		local fn, err = loadstring(p.code, "=" .. p.id)
+		local luaSrc, easyErr = luaOf(p.code)
+		if not luaSrc then
+			info[p.id].err = "Easy plugin: " .. tostring(easyErr):sub(1, 240)
+			p.enabled = false
+			return false
+		end
+		local fn, err = loadstring(luaSrc, "=" .. p.id)
 		if not fn then
 			info[p.id].err = "Syntax error: " .. tostring(err):sub(1, 240)
 			p.enabled = false
@@ -6570,7 +6813,6 @@ do
 		if rt.theme then refreshTheme() end
 	end
 
-	-- ── validation ─────────────────────────────────────────────────────────
 	local RISKY = {
 		{ { "loadstring" }, "Runs more code at runtime" },
 		{ { "getfenv", "setfenv", "getgenv", "getrenv", "getreg", "getgc", "hookfunction", "hookmetamethod", "newcclosure", "debug" }, "Uses executor or environment internals" },
@@ -6579,17 +6821,23 @@ do
 		{ { "writefile", "readfile", "appendfile", "delfile", "makefolder", "listfiles" }, "Can read or write files on your device" },
 		{ { "setclipboard", "toclipboard" }, "Can write to your clipboard" },
 	}
-	local USES = { command = "commands", on = "events", run = "run", settings = "settings", theme = "theme", ui = "ui", notify = "notify", save = "storage", load = "storage" }
+	local USES = { command = "commands", on = "events", run = "run", settings = "settings", theme = "theme", ui = "ui", notify = "notify", save = "storage", load = "storage",
+		say = "notify", button = "ui", switch = "ui", text = "ui", accent = "theme",
+		onJoin = "events", onLeave = "events", onChat = "events", onRespawn = "events", every = "events" }
 	local function hasWord(code, w) return code:find("%f[%w_]" .. w .. "%f[^%w_]") ~= nil end
 
-	-- returns a list of { level = "ok" | "warn" | "bad", text = "..." }
 	local function analyze(p)
 		local out = {}
 		local function add(level, msg) out[#out + 1] = { level = level, text = msg } end
+		local code, easyErr = luaOf(p.code)
 		local _, nl = p.code:gsub("\n", "\n")
 		add("ok", ("%d lines · %.1f KB of code"):format(nl + 1, #p.code / 1024))
+		if not code then
+			add("bad", "Syntax error: " .. tostring(easyErr))
+			return out
+		end
 		if RUNTIME_OK then
-			local f, err = loadstring(p.code, "=" .. p.id)
+			local f, err = loadstring(code, "=" .. p.id)
 			if f then add("ok", "Syntax check passed")
 			else add("bad", "Syntax error: " .. tostring(err):sub(1, 160)) end
 		else
@@ -6601,7 +6849,7 @@ do
 			add("warn", "Asks for an unknown permission '" .. tostring(id):sub(1, 24) .. "' (ignored)")
 		end
 		local used = {}
-		for member in p.code:gmatch("Neko%s*%.%s*([%a_]+)") do
+		for member in code:gmatch("Neko%s*%.%s*([%a_]+)") do
 			if USES[member] then used[USES[member]] = true end
 		end
 		for _, pm in ipairs(PERMS) do
@@ -6615,7 +6863,7 @@ do
 		for _, group in ipairs(RISKY) do
 			local hits = {}
 			for _, w in ipairs(group[1]) do
-				if hasWord(p.code, w) then hits[#hits + 1] = w end
+				if hasWord(code, w) then hits[#hits + 1] = w end
 			end
 			if #hits > 0 then
 				anyRisky = true
@@ -6627,14 +6875,13 @@ do
 				end
 			end
 		end
-		if p.code:find("while%s+true%s+do") and not hasWord(p.code, "wait") then
+		if code:find("while%s+true%s+do") and not hasWord(code, "wait") then
 			add("warn", "Has an endless loop that never waits. That can freeze Roblox")
 		end
 		if not anyRisky then add("ok", "No risky APIs found") end
 		return out
 	end
 
-	-- ── import / export ────────────────────────────────────────────────────
 	local function serialize(p)
 		return NX.Http:JSONEncode({
 			format = "nekoplugin", formatVersion = 1,
@@ -6675,7 +6922,6 @@ do
 		return p
 	end
 
-	-- raw is either pasted plugin text or the name of a saved .nekoplugin file
 	local function readSource(raw)
 		raw = trim(raw)
 		if raw == "" then return nil, "Paste a plugin, or type the name of a plugin file, first." end
@@ -6707,7 +6953,6 @@ do
 		return normalize(t)
 	end
 
-	-- ═══════════════ UI ═══════════════════════════════════════════════════
 	local page = pageFrame()
 	NX.pluginsPage = page
 	local views = {}
@@ -6738,7 +6983,6 @@ do
 		})
 	end
 
-	-- back bar + scrolling body (+ optional bottom action bar)
 	local function scaffold(view, title, backLabel, withBottom)
 		local top = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -8, 0, 34) }, view)
 		local back = iconButton(top, "back", backLabel or "Back", C.Panel2, UDim2.fromOffset(IS_MOBILE and 92 or 88, 34))
@@ -6793,10 +7037,9 @@ do
 		return row, set
 	end
 
-	-- ── list view ──────────────────────────────────────────────────────────
 	local listTop = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -8, 0, 34) }, views.list)
 	hrow(listTop)
-	local createBtn = iconButton(listTop, "plus", "Create Plugin", C.Accent, UDim2.new(0.5, -3, 1, 0), nil, C.BG)
+	local createBtn = iconButton(listTop, "plus", "New Plugin", C.Accent, UDim2.new(0.5, -3, 1, 0), nil, C.BG)
 	local importBtn = iconButton(listTop, "import", "Import Plugin", C.Panel2, UDim2.new(0.5, -3, 1, 0))
 	local listScroll = scroller(views.list, UDim2.new(1, 0, 1, -40), UDim2.new(0, 0, 0, 40))
 
@@ -6936,7 +7179,7 @@ do
 		end
 		if #store.list == 0 then
 			n += 1
-			note(listScroll, "No plugins yet. Create one, or import a plugin someone shared with you.", n)
+			note(listScroll, "No plugins yet. Press New Plugin to pick a template, or import a plugin someone shared with you.", n)
 		end
 		for _, p in ipairs(store.list) do
 			n += 1
@@ -6944,37 +7187,56 @@ do
 		end
 	end
 
-	createBtn.Activated:Connect(function() openEditor(nil) end)
+	createBtn.Activated:Connect(function() NX.goPage("Templates") end)
 	importBtn.Activated:Connect(function() openImport() end)
 
-	-- ── editor view (create / edit) ────────────────────────────────────────
+	local function detectPerms(code)
+		local used = {}
+		code = luaOf(code)
+		if not code then return used end
+		for member in code:gmatch("Neko%s*%.%s*([%a_]+)") do
+			local id = USES[member]
+			if id then used[id] = true end
+		end
+		return used
+	end
+
 	local TEMPLATE = table.concat({
-		"-- My first NekoAdmin plugin.",
-		"-- Needs the permissions: Show notifications, Add commands.",
-		"",
-		"Neko.command(\"hello\", \"hello [name]\", \"Say hello\", function(args)",
-		"\tlocal who = args[1] or Neko.me().displayName",
-		"\tNeko.notify(\"Hello, \" .. who .. \"!\", \"ok\")",
-		"\treturn true, \"Said hello to \" .. who",
-		"end)",
+		"easy plugin",
+		"# Type ;hello in the chat bar to run this.",
+		"command hello",
+		"  say Hello {me}!",
 	}, "\n")
 	local API_REF = table.concat({
-		"Neko.notify(msg, \"ok\"|\"err\"|\"info\")        notify",
-		"Neko.command(name, usage, desc, fn)       commands",
-		"    fn(args) -> true|false, message",
-		"Neko.on(event, fn) -> stop()              events",
-		"    playerAdded playerRemoving chat",
-		"    characterAdded heartbeat",
-		"Neko.run(\"speed 50\")                      run",
-		"Neko.theme.set({ Accent = \"#ff66aa\" })    theme",
-		"Neko.theme.reset()",
-		"Neko.ui.button(label, fn)                 ui",
-		"Neko.ui.toggle(label, fn(on), default)",
-		"Neko.ui.label(text)",
-		"Neko.settings.get(key) / .set(key, v)     settings",
-		"Neko.save(key, value) / Neko.load(key)    storage",
-		"Neko.onDisable(fn)   Neko.me()   Neko.players()",
-		"print(...) writes to the Log tab.",
+		"First line must be:  easy plugin",
+		"Lines starting with # are notes.",
+		"",
+		"START A BLOCK (the lines under it belong to it)",
+		"command NAME           runs when you type ;NAME",
+		"button LABEL           adds a button",
+		"switch LABEL           adds a switch",
+		"when someone joins    (or: someone leaves)",
+		"when i chat           (or: i respawn)",
+		"every 5 seconds       (or: every 2 minutes)",
+		"on start              runs once",
+		"",
+		"THINGS TO DO",
+		"say TEXT              show a message",
+		"run COMMAND           run a Neko command, like: run fly",
+		"accent #55ccff        change the panel color",
+		"text LABEL            add a label",
+		"set score to 0        make or change a number or text",
+		"add 1 to score        take 1 from score",
+		"remember score        keep it after you close Roblox",
+		"wait 2 seconds",
+		"only if {message} is hello   stop here unless true",
+		"   (also: is not, contains, is more than, is less than)",
+		"",
+		"WORDS YOU CAN PUT IN {BRACES}",
+		"{me} {name} {username} {message} {arg1} {all} {state}",
+		"and your own, like {score}",
+		"",
+		"Advanced: plugins can also be written in Lua with Neko.say, Neko.button...",
 	}, "\n")
 
 	local editState = { orig = nil, perms = {} }
@@ -7025,7 +7287,7 @@ do
 		valBox = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = o() }, body)
 		make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, valBox)
 
-		heading(body, "API CHEAT SHEET", o())
+		heading(body, "EASY WORDS CHEAT SHEET", o())
 		local ref = make("Frame", { BackgroundColor3 = C.Panel, Size = UDim2.new(1, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = o() }, body)
 		round(ref, 8)
 		stroke(ref, C.Line, 1, 0.5)
@@ -7072,6 +7334,18 @@ do
 			if rec.name == "" then notify("Give the plugin a name first", "err") return end
 			if rec.code:match("^%s*$") then notify("Write some code first", "err") return end
 			if #rec.code > MAX_CODE then notify("The code is too long (max " .. MAX_CODE .. " characters)", "err") return end
+			local autoAdded
+			if not editState.orig then
+				local names = {}
+				for _, pm in ipairs(PERMS) do
+					if detectPerms(rec.code)[pm.id] and not rec.granted[pm.id] then
+						rec.granted[pm.id] = true
+						rec.permissions[#rec.permissions + 1] = pm.id
+						names[#names + 1] = pm.title
+					end
+				end
+				if #names > 0 then autoAdded = table.concat(names, ", ") end
+			end
 			local orig = editState.orig
 			local wasOn = orig and runtimes[orig.id] ~= nil
 			if orig then
@@ -7094,7 +7368,7 @@ do
 				if r.level == "bad" and r.text:find("^Syntax") then bad = r.text end
 			end
 			if bad then notify("Saved, but: " .. bad:sub(1, 90), "err")
-			else notify("Saved " .. rec.name, "ok") end
+			else notify("Saved " .. rec.name .. (autoAdded and ("  ·  allowed: " .. autoAdded) or ""), "ok") end
 		end)
 	end
 
@@ -7117,7 +7391,19 @@ do
 		showView("edit")
 	end
 
-	-- ── review view (what the plugin is allowed to modify, before installing) ──
+	NX.useTemplate = function(t)
+		NX.goPage("Plugins")
+		openEditor(nil)
+		eName.Text = t.name
+		eDesc.Text = t.desc
+		eCode.Text = t.code
+		for id, set in pairs(permSetters) do
+			local on = t.perms[id] == true
+			editState.perms[id] = on
+			set(on)
+		end
+	end
+
 	local review = { plugin = nil, grants = {} }
 	local rvBody, rvTitle, rvInstall, rvInstallOn
 	local function install(enable)
@@ -7220,7 +7506,6 @@ do
 		showView("review")
 	end
 
-	-- ── import view ────────────────────────────────────────────────────────
 	local importBox, importErr, importFiles
 	do
 		local back, ttl, body, bottom = scaffold(views.import, "Import Plugin", "Back", true)
@@ -7288,7 +7573,6 @@ do
 		showView("import")
 	end
 
-	-- ── export view ────────────────────────────────────────────────────────
 	local exportBox, exportInfo, exportTitle, exportCopy
 	do
 		local back, ttl, body, bottom = scaffold(views.export, "Export Plugin", "Back", true)
@@ -7349,7 +7633,6 @@ do
 		if path or copied then notify("Exported " .. p.name, "ok") end
 	end
 
-	-- ── command rows for plugin commands & lifecycle hooks ─────────────────
 	NX.pluginsBoot = function()
 		if shuttingDown then return end
 		local changed = false
@@ -7381,16 +7664,414 @@ do
 	refresh()
 end
 
+local homePage, macrosPage, templatesPage, themesPage
+
+do
+	local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+	local function card(parent, h)
+		local f = make("Frame", { BackgroundColor3 = C.Panel, Size = UDim2.new(1, -8, 0, h) }, parent)
+		round(f, 8)
+		stroke(f, C.Line, 1, 0.4)
+		return f
+	end
+	local function heading(parent, str)
+		return text(parent, str, 11, C.Sub, Enum.Font.GothamBold, { Size = UDim2.new(1, -8, 0, 20) })
+	end
+	local function note(parent, str, h)
+		return text(parent, str, 12, C.Sub, Enum.Font.GothamMedium, {
+			Size = UDim2.new(1, -8, 0, h or 34), TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
+		})
+	end
+
+	-- ===== HOME =====
+	homePage = pageFrame()
+	do
+		local scroll = scroller(homePage)
+		local hello = card(scroll, 62)
+		text(hello, "Welcome back, " .. player.DisplayName, 16, C.Text, Enum.Font.GothamBold, {
+			Position = UDim2.new(0, 14, 0, 9), Size = UDim2.new(1, -28, 0, 22),
+		})
+		local stat = text(hello, "", 12, C.Sub, Enum.Font.GothamMedium, {
+			Position = UDim2.new(0, 14, 0, 34), Size = UDim2.new(1, -28, 0, 18),
+		})
+		heading(scroll, "QUICK ACTIONS")
+		local grid = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, scroll)
+		make("UIGridLayout", {
+			CellSize = UDim2.new(0.5, -4, 0, IS_MOBILE and 40 or 36),
+			CellPadding = UDim2.fromOffset(8, 8),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}, grid)
+
+		local QUICK = {
+			{ "Fly", "fly", "Fly" }, { "Noclip", "noclip", "Noclip" },
+			{ "Infinite jump", "infjump", "InfJump" }, { "Fullbright", "fullbright", "Fullbright" },
+			{ "Player ESP", "esp", "ESP" }, { "Anti-AFK", "antiafk", "AntiAFK" },
+			{ "Low graphics", "lowgfx", "LowGfx" }, { "Coordinates", "coords", "CoordinateHUD" },
+			{ "Reset to defaults", "defaults" }, { "Rejoin server", "rejoin" },
+		}
+		local quick = {}
+		local function paintQuick()
+			for _, q in ipairs(quick) do
+				if q.key then
+					local on = S[q.key] and true or false
+					if q.on ~= on then
+						q.on = on
+						local col = on and C.Accent or C.Panel2
+						q.btn:SetAttribute("BaseColor", col)
+						tween(q.btn, 0.15, { BackgroundColor3 = col })
+						q.btn.TextColor3 = on and C.BG or C.Text
+					end
+				end
+			end
+		end
+		for i, q in ipairs(QUICK) do
+			local b = button(grid, q[1], C.Panel2, UDim2.new(1, 0, 1, 0))
+			b.LayoutOrder = i
+			quick[i] = { btn = b, key = q[3] }
+			b.Activated:Connect(function()
+				execute(q[2])
+				task.delay(0.15, paintQuick)
+			end)
+		end
+
+		local function refresh()
+			local okp, p = pcall(function() return player:GetNetworkPing() end)
+			local ping = okp and math.floor(p * 2000 + 0.5) or 0
+			stat.Text = ("%d FPS  ·  %d ms  ·  %d/%d players"):format(NX.fps or 60, ping, #Players:GetPlayers(), Players.MaxPlayers)
+			paintQuick()
+		end
+		homePage:GetPropertyChangedSignal("Visible"):Connect(function()
+			if homePage.Visible then refresh() end
+		end)
+		task.spawn(function()
+			while gui.Parent and not shuttingDown do
+				if homePage.Visible and win.Visible then refresh() end
+				task.wait(1)
+			end
+		end)
+		refresh()
+	end
+
+	-- ===== MACROS =====
+	macrosPage = pageFrame()
+	do
+		local store = NX.load("Macros", { list = {} })
+		if type(store.list) ~= "table" then store.list = {} end
+		local good = {}
+		for _, m in ipairs(store.list) do
+			if type(m) == "table" and type(m.name) == "string" and type(m.cmds) == "string" then good[#good + 1] = m end
+		end
+		store.list = good
+		local function persist() NX.save("Macros", store) end
+
+		local function runMacro(m)
+			task.spawn(function()
+				for c in m.cmds:gmatch("[^|,]+") do
+					if shuttingDown then return end
+					if c:match("%S") then
+						execute(c)
+						task.wait(0.1)
+					end
+				end
+			end)
+		end
+
+		local scroll = scroller(macrosPage)
+		heading(scroll, "NEW MACRO")
+		local form = card(scroll, 126)
+		local nameBox = textbox(form, "Macro name (example: Speedrun)", UDim2.new(1, -24, 0, 32), UDim2.fromOffset(12, 10))
+		local cmdBox = textbox(form, "Commands separated by commas  (example: fly, esp, fullbright)", UDim2.new(1, -24, 0, 32), UDim2.fromOffset(12, 48))
+		local saveBtn = button(form, "Save macro", C.Accent, UDim2.new(1, -24, 0, 30), UDim2.fromOffset(12, 88))
+		saveBtn.TextColor3 = C.BG
+
+		heading(scroll, "YOUR MACROS")
+		local list = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, scroll)
+		make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, list)
+
+		heading(scroll, "MACRO TEMPLATES  (press Use, then Save macro)")
+		note(scroll, "Most commands switch on and off, so running a macro a second time turns those things off again.", 34)
+		local MACRO_TEMPLATES = {
+			{ name = "Explorer", cmds = "fly, noclip, fullbright",
+				desc = "Roam the whole map freely and see everything clearly.",
+				parts = { { "fly", "lets you fly" }, { "noclip", "walk through walls" }, { "fullbright", "removes darkness" } } },
+			{ name = "Player watch", cmds = "esp, tracers, hpbars",
+				desc = "Keep track of everyone in the server at a glance.",
+				parts = { { "esp", "highlights players" }, { "tracers", "draws lines to them" }, { "hpbars", "shows health bars" } } },
+			{ name = "AFK mode", cmds = "antiafk, lowgfx",
+				desc = "Stay in the game without being kicked and use less power.",
+				parts = { { "antiafk", "stops the idle kick" }, { "lowgfx", "lowers graphics" } } },
+			{ name = "Clear view", cmds = "fullbright, nofog, xray",
+				desc = "Makes the map easy to see into.",
+				parts = { { "fullbright", "removes darkness" }, { "nofog", "removes fog" }, { "xray", "makes the map see-through" } } },
+			{ name = "Parkour", cmds = "infjump, speedo, coords",
+				desc = "Jump anywhere and watch your speed and position.",
+				parts = { { "infjump", "jump in mid-air" }, { "speedo", "shows your speed" }, { "coords", "shows your position" } } },
+			{ name = "Reset all", cmds = "defaults",
+				desc = "One tap to put your speed, jump, FOV and gravity back to normal.",
+				parts = { { "defaults", "restores normal values" } } },
+		}
+		for _, t in ipairs(MACRO_TEMPLATES) do
+			local c = card(scroll, 106)
+			text(c, t.name, 13, C.Text, Enum.Font.GothamBold, { Position = UDim2.new(0, 12, 0, 8), Size = UDim2.new(1, -120, 0, 17) })
+			text(c, t.desc, 11, C.Sub, Enum.Font.GothamMedium, {
+				Position = UDim2.new(0, 12, 0, 27), Size = UDim2.new(1, -120, 0, 30), TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
+			})
+			local bits = {}
+			for _, p in ipairs(t.parts) do bits[#bits + 1] = p[1] .. " = " .. p[2] end
+			text(c, table.concat(bits, "  ·  "), 10, C.Accent2, Enum.Font.GothamMedium, {
+				Position = UDim2.new(0, 12, 0, 60), Size = UDim2.new(1, -24, 0, 38), TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
+			})
+			local use = button(c, "Use", C.Accent, UDim2.fromOffset(64, 28), UDim2.new(1, -76, 0, 10))
+			use.TextColor3 = C.BG
+			use.Activated:Connect(function()
+				nameBox.Text, cmdBox.Text = t.name, t.cmds
+				scroll.CanvasPosition = Vector2.zero
+				notify("Template loaded. Press Save macro to keep it", "info")
+			end)
+		end
+
+		local rebuild
+		rebuild = function()
+			for _, c in ipairs(list:GetChildren()) do
+				if not c:IsA("UIListLayout") then c:Destroy() end
+			end
+			if #store.list == 0 then
+				note(list, "No macros yet. Type a name and some commands above, then press Save. Run one anytime with ;macro name.", 34)
+				return
+			end
+			for i, m in ipairs(store.list) do
+				local c = card(list, 54)
+				c.LayoutOrder = i
+				text(c, m.name, 13, C.Text, Enum.Font.GothamBold, { Position = UDim2.new(0, 12, 0, 8), Size = UDim2.new(1, -140, 0, 17) })
+				text(c, m.cmds, 11, C.Sub, Enum.Font.Code, {
+					Position = UDim2.new(0, 12, 0, 28), Size = UDim2.new(1, -140, 0, 15), TextTruncate = Enum.TextTruncate.AtEnd,
+				})
+				local run = button(c, "Run", C.Accent, UDim2.fromOffset(56, 28), UDim2.new(1, -108, 0.5, -14))
+				run.TextColor3 = C.BG
+				local del = button(c, "✕", C.Panel2, UDim2.fromOffset(34, 28), UDim2.new(1, -44, 0.5, -14))
+				run.Activated:Connect(function() runMacro(m) end)
+				del.Activated:Connect(function()
+					table.remove(store.list, i)
+					persist()
+					rebuild()
+				end)
+			end
+		end
+
+		saveBtn.Activated:Connect(function()
+			local nm = trim(nameBox.Text):sub(1, 24)
+			local cs = trim(cmdBox.Text):sub(1, 300)
+			if nm == "" then notify("Give the macro a name", "err") return end
+			if cs == "" then notify("Add at least one command", "err") return end
+			for c in cs:gmatch("[^|,]+") do
+				local first = c:match("^%s*;?(%S+)")
+				if first and not COMMANDS[first:lower()] then
+					notify("Unknown command: " .. first, "err")
+					return
+				end
+			end
+			local found
+			for _, m in ipairs(store.list) do
+				if m.name:lower() == nm:lower() then found = m end
+			end
+			if found then
+				found.cmds = cs
+			else
+				if #store.list >= 20 then notify("You can keep up to 20 macros", "err") return end
+				store.list[#store.list + 1] = { name = nm, cmds = cs }
+			end
+			persist()
+			rebuild()
+			nameBox.Text, cmdBox.Text = "", ""
+			notify("Saved macro " .. nm, "ok")
+		end)
+
+		cmd("macro", "macro <name>", "Run a saved macro", function(a)
+			local want = table.concat(a, " "):lower()
+			if want == "" then return false, "Say which macro to run" end
+			for _, m in ipairs(store.list) do
+				if m.name:lower() == want then
+					runMacro(m)
+					return true, "Running macro " .. m.name
+				end
+			end
+			return false, "No macro named " .. want
+		end)
+		rebuild()
+	end
+
+	-- ===== TEMPLATES =====
+	templatesPage = pageFrame()
+	do
+		local PERM_NAME = {
+			notify = "Notifications", commands = "Commands", ui = "Controls", theme = "Colors",
+			storage = "Storage", events = "Game events", run = "Run commands", settings = "Settings",
+		}
+		local PERM_ORDER = { "notify", "commands", "ui", "theme", "storage", "events", "settings", "run" }
+		local TEMPLATES = {
+			{ name = "Say hello", desc = "Type ;hello and it greets you. The easiest plugin there is.",
+				perms = { notify = true, commands = true },
+				code = [==[easy plugin
+# Type ;hello in the chat bar to run this.
+command hello
+  say Hello {me}!]==] },
+			{ name = "Join and leave alerts", desc = "Shows a message when someone joins or leaves.",
+				perms = { notify = true, events = true },
+				code = [==[easy plugin
+when someone joins
+  say {name} joined
+
+when someone leaves
+  say {name} left]==] },
+			{ name = "My buttons", desc = "Your own buttons and a switch in the Plugins tab.",
+				perms = { ui = true, run = true },
+				code = [==[easy plugin
+text My quick buttons
+
+button Fly
+  run fly
+
+button Noclip
+  run noclip
+
+switch Player ESP
+  run esp]==] },
+			{ name = "Reminder", desc = "Shows a message every few minutes.",
+				perms = { notify = true, events = true },
+				code = [==[easy plugin
+every 5 minutes
+  say Drink some water!]==] },
+			{ name = "Chat shortcuts", desc = "Type !fly or !noclip in chat to toggle them.",
+				perms = { events = true, run = true },
+				code = [==[easy plugin
+when i chat
+  only if {message} is !fly
+  run fly
+
+when i chat
+  only if {message} is !noclip
+  run noclip]==] },
+			{ name = "Blue accent", desc = "Turns the panel accent blue while the plugin is on.",
+				perms = { theme = true },
+				code = [==[easy plugin
+accent #55ccff]==] },
+			{ name = "Press counter", desc = "A button that remembers how many times you pressed it.",
+				perms = { ui = true, storage = true, notify = true },
+				code = [==[easy plugin
+remember presses
+
+button Press me
+  add 1 to presses
+  say You pressed it {presses} times]==] },
+			{ name = "Blank plugin", desc = "An empty starting point for your own idea.",
+				perms = { notify = true },
+				code = [==[easy plugin
+# Write your plugin here. Lines starting with # are notes.
+on start
+  say Plugin loaded]==] },
+			{ name = "Lua starter (advanced)", desc = "For people who know Lua. Full control with the Neko functions.",
+				perms = { notify = true, commands = true },
+				code = [==[-- Type ;hello in the chat bar to run this.
+Neko.command("hello", function()
+	Neko.say("Hello!")
+end)]==] },
+		}
+		NX.pluginTemplates = TEMPLATES
+
+		local scroll = scroller(templatesPage)
+		note(scroll, "Pick a template, give it a name and press Save. The permissions it needs are switched on for you, and you can edit anything.", 34)
+		for _, t in ipairs(TEMPLATES) do
+			local c = card(scroll, 88)
+			text(c, t.name, 13, C.Text, Enum.Font.GothamBold, { Position = UDim2.new(0, 12, 0, 8), Size = UDim2.new(1, -140, 0, 17) })
+			text(c, t.desc, 11, C.Sub, Enum.Font.GothamMedium, {
+				Position = UDim2.new(0, 12, 0, 27), Size = UDim2.new(1, -140, 0, 30), TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
+			})
+			local needs = {}
+			for _, id in ipairs(PERM_ORDER) do
+				if t.perms[id] then needs[#needs + 1] = PERM_NAME[id] end
+			end
+			text(c, "Uses: " .. table.concat(needs, ", "), 10, C.Accent2, Enum.Font.GothamMedium, {
+				Position = UDim2.new(0, 12, 0, 64), Size = UDim2.new(1, -140, 0, 16), TextTruncate = Enum.TextTruncate.AtEnd,
+			})
+			local use = button(c, "Use template", C.Accent, UDim2.fromOffset(104, 30), UDim2.new(1, -116, 0.5, -15))
+			use.TextColor3 = C.BG
+			use.Activated:Connect(function()
+				if NX.useTemplate then NX.useTemplate(t) else notify("Plugins aren't ready yet", "err") end
+			end)
+		end
+	end
+
+	-- ===== THEMES =====
+	themesPage = pageFrame()
+	do
+		local ACCENTS = {
+			{ Color3.fromRGB(238, 112, 157), Color3.fromRGB(178, 132, 190) },
+			{ Color3.fromRGB(88, 166, 255), Color3.fromRGB(136, 153, 255) },
+			{ Color3.fromRGB(80, 210, 160), Color3.fromRGB(120, 190, 220) },
+			{ Color3.fromRGB(255, 196, 86), Color3.fromRGB(255, 150, 100) },
+			{ Color3.fromRGB(160, 120, 255), Color3.fromRGB(210, 130, 230) },
+			{ Color3.fromRGB(255, 120, 90), Color3.fromRGB(255, 170, 120) },
+		}
+		local PANELS = {
+			{ BG = Color3.fromRGB(17, 18, 23), Side = Color3.fromRGB(21, 22, 28), Panel = Color3.fromRGB(27, 28, 35), Panel2 = Color3.fromRGB(37, 38, 47), Line = Color3.fromRGB(54, 55, 66) },
+			{ BG = Color3.fromRGB(12, 17, 32), Side = Color3.fromRGB(15, 21, 40), Panel = Color3.fromRGB(20, 28, 52), Panel2 = Color3.fromRGB(30, 41, 74), Line = Color3.fromRGB(48, 62, 104) },
+			{ BG = Color3.fromRGB(22, 14, 28), Side = Color3.fromRGB(27, 17, 34), Panel = Color3.fromRGB(35, 23, 44), Panel2 = Color3.fromRGB(48, 33, 60), Line = Color3.fromRGB(72, 52, 88) },
+			{ BG = Color3.fromRGB(12, 20, 17), Side = Color3.fromRGB(15, 25, 21), Panel = Color3.fromRGB(20, 32, 27), Panel2 = Color3.fromRGB(29, 46, 39), Line = Color3.fromRGB(46, 70, 60) },
+			{ BG = Color3.fromRGB(14, 14, 14), Side = Color3.fromRGB(18, 18, 18), Panel = Color3.fromRGB(25, 25, 25), Panel2 = Color3.fromRGB(36, 36, 36), Line = Color3.fromRGB(58, 58, 58) },
+		}
+		local scroll = scroller(themesPage)
+
+		heading(scroll, "COLORS")
+		local accentCols, panelCols = {}, {}
+		for i, a in ipairs(ACCENTS) do accentCols[i] = a[1] end
+		for i, p in ipairs(PANELS) do panelCols[i] = p.Panel2 end
+
+		local _, accentMarks = NX.swatchRow(scroll, "Accent color", accentCols, function(_, i)
+			local a = ACCENTS[i]
+			NX.recolor({ Accent = a[1], Accent2 = a[2] })
+			NX.save("Accent", { i = i })
+		end)
+		local _, panelMarks = NX.swatchRow(scroll, "Panel style", panelCols, function(_, i)
+			NX.recolor(PANELS[i])
+			NX.save("PanelStyle", { i = i })
+		end)
+
+		local savedAccent = NX.load("Accent", {}).i
+		if ACCENTS[savedAccent] then
+			NX.recolor({ Accent = ACCENTS[savedAccent][1], Accent2 = ACCENTS[savedAccent][2] })
+			accentMarks[savedAccent].Transparency = 0
+		end
+		local savedPanel = NX.load("PanelStyle", {}).i
+		if PANELS[savedPanel] and savedPanel ~= 1 then
+			NX.recolor(PANELS[savedPanel])
+			panelMarks[savedPanel].Transparency = 0
+		end
+
+		heading(scroll, "MOTION")
+		toggleRow(scroll, "Anim", "Smooth animations", "Slides, fades and button squish. Off = lightest", function(v)
+			CFG.Anim = v
+			NX.save("Anim", { on = v })
+		end, CFG.Anim)
+		toggleRow(scroll, "Decor", "Seasonal decorations", "Snow and ears on the panel", function(v)
+			if NX.setDecor then NX.setDecor(v) end
+		end, NX.themes[NX.themeIndex].ears)
+	end
+end
+
+addPage("Home", "Quick actions and a live snapshot of your session", homePage)
 addPage("User", "Your Roblox account, server and character info", userPage)
 addPage("Players", "Inspect, teleport to and spectate players", playersPage)
 addPage("Tools", "Movement, visuals and world tweaks (just for you)", toolsPage)
 addPage("Favorites", "Pinned tools and commands, plus saved presets", favPage)
 addPage("Places", "Save waypoints and teleport back to them", placesPage)
+addPage("Macros", "Chain several commands into one button", macrosPage)
 addPage("Commands", "Everything you can type in the bar or chat", cmdPage)
 addPage("Plugins", "Create, import and share plugins that change how Neko works", NX.pluginsPage)
+addPage("Templates", "Start a plugin from a ready-made template", templatesPage)
 addPage("Server", "Ping, FPS and details about this server", serverPage)
 addPage("Log", "What you've done this session", logPage)
 addPage("What's added?", "Everything new in each update", NX.changelogPage)
+addPage("Themes", "Accent colors, panel style and animations", themesPage)
 addPage("Settings", "Dragging, watermark, sounds and panel size", settingsPage)
 addPage("Credits", "Developer and watermark branding", creditsPage)
 showPage(pages[1])
@@ -7427,7 +8108,8 @@ do
 			end
 		end
 		for _, e in ipairs(pages) do
-			e.Frame.Position = land and UDim2.new(0, 120, 0, HEAD_Y) or UDim2.new(0, PAGE_X, 0, PAGE_Y)
+			e.BasePos = land and UDim2.new(0, 120, 0, HEAD_Y) or UDim2.new(0, PAGE_X, 0, PAGE_Y)
+			e.Frame.Position = e.BasePos
 			e.Frame.Size = land and UDim2.new(1, -128, 1, -(HEAD_Y + M_BAR_H + 16)) or UDim2.new(1, PAGE_W_OFF, 1, PAGE_H_OFF)
 			e.Button.Size = land and UDim2.new(1, -4, 0, 34) or UDim2.new(0, e.TabW, 1, -4)
 			e.Label.Position = land and UDim2.new(0, 12, 0, 0) or UDim2.new()
@@ -7857,7 +8539,7 @@ if normId(ASSETS.Background) then setBackground(ASSETS.Background) end
 
 if NX.pluginsBoot then NX.pluginsBoot() end
 
-print("[NekoAdmin] ♥ v2.2 loaded (one-file edition)")
+print("[NekoAdmin] ♥ v2.3 loaded (Thanks loves)")
 
 end
 
