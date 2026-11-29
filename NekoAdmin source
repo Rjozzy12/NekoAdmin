@@ -35,6 +35,7 @@ local NX = {
 	hapticsOn = true, joinAlerts = false, landscape = false, themeIndex = 1,
 }
 NX.Http = game:GetService("HttpService")
+NX.t0 = os.clock()
 
 NX.load = function(key, default)
 	local ok, res = pcall(function()
@@ -223,6 +224,8 @@ end
 
 local CFG = { Sounds = true, Toasts = true, ToastTime = 3.2, MaxToasts = 5, LogTime = true, EscClose = true }
 CFG.Anim = NX.load("Anim", { on = true }).on ~= false
+CFG.Blur = NX.load("Blur", { on = not IS_MOBILE }).on ~= false
+CFG.Dim = NX.load("Dim", { on = true }).on ~= false
 
 local function normId(v)
 	local n = tostring(v or ""):match("%d+")
@@ -658,6 +661,69 @@ local function setBackground(raw)
 	end)
 end
 
+-- Motion helpers: easing, springs and frame-driven animations ---------------------
+NX.ease = {
+	outCubic = function(a) return 1 - (1 - a) ^ 3 end,
+	outQuint = function(a) return 1 - (1 - a) ^ 5 end,
+	inOutCubic = function(a)
+		if a < 0.5 then return 4 * a ^ 3 end
+		return 1 - (-2 * a + 2) ^ 3 / 2
+	end,
+	smooth = function(a) return a * a * (3 - 2 * a) end,
+}
+NX.unit = function(t, from, len)
+	return math.clamp((t - from) / len, 0, 1)
+end
+NX.spring = function(t, freq, damp)
+	if t <= 0 then return 0 end
+	local w = freq * 2 * math.pi
+	if damp < 1 then
+		local wd = w * math.sqrt(1 - damp * damp)
+		return 1 - math.exp(-damp * w * t) * (math.cos(wd * t) + (damp * w / wd) * math.sin(wd * t))
+	end
+	return 1 - math.exp(-w * t) * (1 + w * t)
+end
+local animTokens = setmetatable({}, { __mode = "k" })
+NX.stop = function(owner)
+	animTokens[owner] = (animTokens[owner] or 0) + 1
+end
+NX.run = function(owner, duration, step, done)
+	NX.stop(owner)
+	local token = animTokens[owner]
+	local t0 = os.clock()
+	local conn
+	conn = RunService.RenderStepped:Connect(function()
+		if shuttingDown or animTokens[owner] ~= token then
+			conn:Disconnect()
+			return
+		end
+		local t = os.clock() - t0
+		local last = t >= duration
+		local ok = pcall(step, last and duration or t)
+		if last or not ok then
+			conn:Disconnect()
+			if done then pcall(done) end
+		end
+	end)
+end
+NX.makeShine = function(parent, radius, alpha, z)
+	local f = make("Frame", {
+		Name = "Shine", BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+		Size = UDim2.fromScale(1, 1), ZIndex = z or 60, Visible = false,
+	}, parent)
+	f:SetAttribute("NoRecolor", true)
+	round(f, radius)
+	local g = make("UIGradient", {
+		Rotation = 18, Offset = Vector2.new(-1, 0),
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.4, 1),
+			NumberSequenceKeypoint.new(0.5, alpha),
+			NumberSequenceKeypoint.new(0.6, 1), NumberSequenceKeypoint.new(1, 1),
+		}),
+	}, f)
+	return f, g
+end
+
 local fps = 60
 local wm, wmTarget, wmSetVisible, wmSetExpanded
 do
@@ -670,12 +736,13 @@ do
 		Position = UDim2.new(0.5, -WM_W / 2, 0, 10),
 		Size = UDim2.fromOffset(WM_W, WM_H_COMPACT),
 		ClipsDescendants = true,
+		Visible = false,
 	}, gui)
 	round(wm, 10)
 	local wmStroke = stroke(wm, Color3.new(1, 1, 1), 1.5)
 	wmStroke.Color = C.Line
 	wmStroke.Transparency = 0.12
-	make("Frame", { BackgroundColor3 = C.Accent, Size = UDim2.new(0, 3, 1, -16), Position = UDim2.new(0, 0, 0, 8), BorderSizePixel = 0 }, wm)
+	local wmAccent = make("Frame", { BackgroundColor3 = C.Accent, Size = UDim2.new(0, 3, 1, -16), Position = UDim2.new(0, 0, 0, 8), BorderSizePixel = 0 }, wm)
 
 	local wmHeader = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, WM_H_COMPACT), Active = true }, wm)
 
@@ -686,6 +753,7 @@ do
 	}, wmHeader)
 	round(wmLogoFrame, 16)
 	stroke(wmLogoFrame, C.Accent, 1.5)
+	local wmLogoScale = make("UIScale", { Scale = 1 }, wmLogoFrame)
 	local wmHeart = text(wmLogoFrame, "♥", 16, C.Accent, Enum.Font.GothamBlack, {
 		Size = UDim2.fromScale(1, 1),
 		TextXAlignment = Enum.TextXAlignment.Center,
@@ -700,7 +768,7 @@ do
 	wmTarget = { img = wmImg, heart = wmHeart }
 	table.insert(logoTargets, wmTarget)
 
-	text(wmHeader, STATUS_LABEL, 13, C.Text, Enum.Font.GothamBold, {
+	local wmTitle = text(wmHeader, STATUS_LABEL, 13, C.Text, Enum.Font.GothamBold, {
 		Position = UDim2.new(0, 50, 0, 5),
 		Size = UDim2.new(1, -90, 0, 17),
 	})
@@ -763,32 +831,137 @@ do
 	wmRow(9, "type", "Session")
 
 	local wmExpanded = false
+	local wmHome
+	local wmCover = make("Frame", {
+		Name = "WMCover", BackgroundColor3 = wm.BackgroundColor3, BorderSizePixel = 0,
+		Size = UDim2.fromScale(1, 1), ZIndex = 30, Visible = false,
+	}, wm)
+	round(wmCover, 10)
+	wmCover:SetAttribute("NoRecolor", true)
+	local wmScale = make("UIScale", { Scale = 1 }, wm)
+	local wmShine, wmShineGrad = NX.makeShine(wm, 10, 0.84, 25)
+	local wmTitleBase, wmSubBase = wmTitle.Position, wmSub.Position
+
+	local function wmShineRun(delay, dur)
+		wmShine.Visible = true
+		wmShineGrad.Offset = Vector2.new(-1, 0)
+		NX.run(wmShine, delay + dur, function(t)
+			wmShineGrad.Offset = Vector2.new(-1 + 2 * NX.ease.inOutCubic(NX.unit(t, delay, dur)), 0)
+		end, function() wmShine.Visible = false end)
+	end
+
+	local function wmRest(base)
+		wmScale.Scale = 1
+		wm.Position = base
+		wmCover.Visible = false
+		wmAccent.Size = UDim2.new(0, 3, 1, -16)
+		wmAccent.Position = UDim2.new(0, 0, 0, 8)
+		wmLogoScale.Scale = 1
+		wmTitle.Position, wmSub.Position = wmTitleBase, wmSubBase
+		wmTitle.TextTransparency, wmSub.TextTransparency = 0, 0
+		wmStroke.Color, wmStroke.Thickness, wmStroke.Transparency = C.Line, 1.5, 0.12
+	end
+
+	NX.wmIntro = function(base)
+		NX.wmIdleAt = os.clock()
+		if not CFG.Anim then
+			NX.stop(wm)
+			wmRest(base)
+			return
+		end
+		local E = NX.ease
+		local w, h = wm.Size.X.Offset, wm.Size.Y.Offset
+		wmCover.BackgroundColor3 = wm.BackgroundColor3
+		wmCover.BackgroundTransparency = 0
+		wmCover.Visible = true
+		wmShineRun(0.25, 0.7)
+		NX.run(wm, 1.0, function(t)
+			local s = 0.78 + 0.22 * NX.spring(t, 2.4, 0.6)
+			wmScale.Scale = s
+			local slide = 22 * (1 - E.outQuint(NX.unit(t, 0, 0.55)))
+			wm.Position = base + UDim2.fromOffset(w * (1 - s) / 2, h * (1 - s) / 2 - slide)
+			wmCover.BackgroundTransparency = E.outCubic(NX.unit(t, 0.03, 0.32))
+			local a = E.outCubic(NX.unit(t, 0.14, 0.45))
+			wmAccent.Size = UDim2.new(0, 3, a, -16 * a)
+			wmAccent.Position = UDim2.new(0, 0, (1 - a) / 2, 8 * a)
+			wmLogoScale.Scale = math.max(0.001, NX.spring(t - 0.1, 3, 0.5))
+			local b = E.outCubic(NX.unit(t, 0.2, 0.5))
+			wmTitle.Position = wmTitleBase + UDim2.fromOffset(-12 * (1 - b), 0)
+			wmTitle.TextTransparency = 1 - b
+			local c = E.outCubic(NX.unit(t, 0.28, 0.5))
+			wmSub.Position = wmSubBase + UDim2.fromOffset(-12 * (1 - c), 0)
+			wmSub.TextTransparency = 1 - c
+			local f = E.outCubic(NX.unit(t, 0, 0.7))
+			wmStroke.Color = C.Accent:Lerp(C.Line, f)
+			wmStroke.Thickness = 3 - 1.5 * f
+			wmStroke.Transparency = 0.12 * f
+		end, function() wmRest(base) end)
+	end
+
+	NX.wmOutro = function(base, done)
+		local w, h = wm.Size.X.Offset, wm.Size.Y.Offset
+		local s0 = wmScale.Scale
+		local c0 = wmCover.Visible and wmCover.BackgroundTransparency or 1
+		wmCover.BackgroundColor3 = wm.BackgroundColor3
+		wmCover.Visible = true
+		NX.run(wm, 0.2, function(t)
+			local a = NX.unit(t, 0, 0.2)
+			local e = a * a
+			local s = s0 * (1 - 0.08 * e)
+			wmScale.Scale = s
+			wm.Position = base + UDim2.fromOffset(w * (1 - s) / 2, h * (1 - s) / 2 - 12 * e)
+			wmCover.BackgroundTransparency = c0 * (1 - 0.8 * e)
+			wmStroke.Transparency = 0.12 + 0.6 * e
+		end, done)
+	end
+
+	local wmBodyItems
+	local function wmReveal()
+		if not wmBodyItems then
+			wmBodyItems = {}
+			for _, o in ipairs(wmBody:GetChildren()) do
+				if o:IsA("GuiObject") then
+					local prop = o:IsA("TextLabel") and "TextTransparency" or "BackgroundTransparency"
+					table.insert(wmBodyItems, { o = o, pos = o.Position, prop = prop, val = o[prop] })
+				end
+			end
+		end
+		wmShineRun(0.08, 0.55)
+		for _, it in ipairs(wmBodyItems) do
+			local row = math.max(0, (it.pos.Y.Offset - 8) / 21)
+			it.o[it.prop] = 1
+			it.o.Position = it.pos + UDim2.fromOffset(14, 0)
+			task.delay(0.07 + row * 0.03, function()
+				if shuttingDown then return end
+				tween(it.o, 0.34, { [it.prop] = it.val, Position = it.pos }, Enum.EasingStyle.Quint)
+			end)
+		end
+	end
+
 	wmSetExpanded = function(v)
 		wmExpanded = v
-		tween(NX.wmChevIcon, 0.22, { Rotation = v and 180 or 0 }, Enum.EasingStyle.Quint)
-		tween(wm, 0.22, { Size = UDim2.fromOffset(WM_W, v and WM_H_FULL or WM_H_COMPACT) }, Enum.EasingStyle.Quint)
+		tween(NX.wmChevIcon, 0.32, { Rotation = v and 180 or 0 }, Enum.EasingStyle.Back)
+		tween(wm, v and 0.42 or 0.26, { Size = UDim2.fromOffset(WM_W, v and WM_H_FULL or WM_H_COMPACT) },
+			v and Enum.EasingStyle.Back or Enum.EasingStyle.Quint)
+		if v and wm.Visible and CFG.Anim then wmReveal() end
 	end
 	wmChevron.Activated:Connect(function() wmSetExpanded(not wmExpanded) end)
-	local wmHome
+
 	wmSetVisible = function(v)
 		if v then
 			if wm.Visible and not wmHome then return end
 			wm.Visible = true
 			local base = wmHome or wm.Position
 			wmHome = nil
-			if CFG.Anim then
-				wm.Position = base - UDim2.fromOffset(0, 12)
-				tween(wm, 0.25, { Position = base }, Enum.EasingStyle.Quint)
-			end
+			NX.wmIntro(base)
 		elseif wm.Visible then
 			if CFG.Anim then
-				local base = wm.Position
+				local base = wmHome or wm.Position
 				wmHome = base
-				tween(wm, 0.15, { Position = base - UDim2.fromOffset(0, 10) })
-				task.delay(0.16, function()
+				NX.wmOutro(base, function()
 					if shuttingDown or not wmHome then return end
 					wm.Visible = false
-					wm.Position = base
+					wmRest(wmHome)
 					wmHome = nil
 				end)
 			else
@@ -796,6 +969,15 @@ do
 			end
 		end
 	end
+
+	task.spawn(function()
+		while gui.Parent and not shuttingDown do
+			task.wait(11)
+			if wm.Visible and CFG.Anim and not wmHome and os.clock() - (NX.wmIdleAt or 0) > 3 then
+				wmShineRun(0, 0.9)
+			end
+		end
+	end)
 
 	local wmResizeGrip = make("TextButton", {
 		Name = "WatermarkResizeGrip",
@@ -3226,6 +3408,7 @@ make("UIGradient", {
 local winScale = make("UIScale", { Scale = 0.9 }, win)
 do
 	local winStroke = stroke(win, Color3.new(1, 1, 1), 1.5)
+	NX.winStroke = winStroke
 	winStroke.Color = C.Line
 	winStroke.Transparency = 0.08
 end
@@ -5299,57 +5482,79 @@ end
 
 local function buildRemainingUI()
 
-local creditsPage = IS_MOBILE and scrollPage(258) or pageFrame()
-local creditCard = make("Frame", {
-	BackgroundColor3 = C.Panel,
-	AnchorPoint = IS_MOBILE and Vector2.new(0.5, 0) or Vector2.new(0.5, 0.5),
-	Position = IS_MOBILE and UDim2.new(0.5, 0, 0, 0) or UDim2.fromScale(0.5, 0.5),
-	Size = UDim2.new(1, -8, 0, 250),
-}, creditsPage)
-round(creditCard, 10)
-stroke(creditCard, C.Line, 1, 0.25)
+NX.openDiscord = function()
+	local code = "TZJpu7EjJ2"
+	local link = "https://discord.gg/" .. code
+	local function fallback()
+		if typeof(setclipboard) == "function" and pcall(setclipboard, link) then
+			notify("Couldn't reach the Discord app, link copied instead", "ok")
+		else
+			notify("Couldn't open Discord. Invite: " .. link, "err")
+		end
+	end
+	local req = (typeof(request) == "function" and request) or (typeof(http_request) == "function" and http_request)
+	if not req and typeof(syn) == "table" and typeof(syn.request) == "function" then req = syn.request end
+	if not req then fallback() return end
+	task.spawn(function()
+		for port = 6463, 6472 do
+			local ok, res = pcall(req, {
+				Url = "http://127.0.0.1:" .. port .. "/rpc?v=1",
+				Method = "POST",
+				Headers = { ["Content-Type"] = "application/json", ["Origin"] = "https://discord.com" },
+				Body = NX.Http:JSONEncode({ cmd = "INVITE_BROWSER", args = { code = code }, nonce = NX.Http:GenerateGUID(false) }),
+			})
+			if ok and type(res) == "table" and (res.Success or res.StatusCode == 200) then
+				notify("Opening the Discord invite…", "ok")
+				return
+			end
+		end
+		fallback()
+	end)
+end
 
-local creditLogoFrame = make("Frame", {
-	BackgroundColor3 = C.Panel2,
-	AnchorPoint = Vector2.new(0.5, 0),
-	Position = UDim2.new(0.5, 0, 0, 20),
-	Size = UDim2.fromOffset(68, 68),
-}, creditCard)
-round(creditLogoFrame, 34)
-stroke(creditLogoFrame, C.Accent, 1.5)
-local creditHeart = text(creditLogoFrame, "♥", 26, C.Accent, Enum.Font.GothamBold, {
-	Size = UDim2.fromScale(1, 1),
-	TextXAlignment = Enum.TextXAlignment.Center,
-})
-local creditLogo = make("ImageLabel", {
-	BackgroundTransparency = 1,
-	ScaleType = Enum.ScaleType.Crop,
-	Size = UDim2.fromScale(1, 1),
-	Visible = false,
-}, creditLogoFrame)
-round(creditLogo, 34)
-local creditLogoTarget = { img = creditLogo, heart = creditHeart }
-table.insert(logoTargets, creditLogoTarget)
-applyImage(creditLogoTarget, ASSETS.Logo, true)
+local creditsPage = IS_MOBILE and scrollPage(312) or pageFrame()
+do
+	local head = make("Frame", { BackgroundColor3 = C.Panel, Size = UDim2.new(1, -8, 0, 88) }, creditsPage)
+	round(head, 8)
+	stroke(head, C.Line, 1, 0.4)
+	local logoFrame = make("Frame", { BackgroundColor3 = C.Panel2, Position = UDim2.fromOffset(16, 16), Size = UDim2.fromOffset(56, 56) }, head)
+	round(logoFrame, 28)
+	stroke(logoFrame, C.Accent, 1.5)
+	local heart = text(logoFrame, "♥", 24, C.Accent, Enum.Font.GothamBold, {
+		Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+	})
+	local logo = make("ImageLabel", {
+		BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Crop, Size = UDim2.fromScale(1, 1), Visible = false,
+	}, logoFrame)
+	round(logo, 28)
+	local logoTarget = { img = logo, heart = heart }
+	table.insert(logoTargets, logoTarget)
+	applyImage(logoTarget, ASSETS.Logo, true)
+	text(head, "Rjozzy12", 20, C.Text, Enum.Font.GothamBold, { Position = UDim2.fromOffset(86, 18), Size = UDim2.new(1, -100, 0, 26) })
+	text(head, "Developer of NekoAdmin", 13, C.Sub, Enum.Font.GothamMedium, { Position = UDim2.fromOffset(86, 46), Size = UDim2.new(1, -100, 0, 18) })
 
-text(creditCard, "DEVELOPED BY", 10, C.Sub, Enum.Font.GothamBold, {
-	AnchorPoint = Vector2.new(0.5, 0),
-	Position = UDim2.new(0.5, 0, 0, 105),
-	Size = UDim2.new(1, -32, 0, 16),
-	TextXAlignment = Enum.TextXAlignment.Center,
-})
-text(creditCard, "Rjozzy12", 24, C.Text, Enum.Font.GothamBold, {
-	AnchorPoint = Vector2.new(0.5, 0),
-	Position = UDim2.new(0.5, 0, 0, 124),
-	Size = UDim2.new(1, -32, 0, 32),
-	TextXAlignment = Enum.TextXAlignment.Center,
-})
-text(creditCard, "With all love <3", 12, C.Sub, Enum.Font.GothamMedium, {
-	AnchorPoint = Vector2.new(0.5, 0),
-	Position = UDim2.new(0.5, 0, 0, 164),
-	Size = UDim2.new(1, -32, 0, 20),
-	TextXAlignment = Enum.TextXAlignment.Center,
-})
+	local info = make("Frame", { BackgroundColor3 = C.Panel, Position = UDim2.fromOffset(0, 96), Size = UDim2.new(1, -8, 0, 138) }, creditsPage)
+	round(info, 8)
+	stroke(info, C.Line, 1, 0.4)
+	local rows = { { "Version", "v2.5" }, { "Price", "Free" }, { "Source", "Open source" }, { "Platform", "Universal" } }
+	for i, r in ipairs(rows) do
+		local y = 10 + (i - 1) * 28
+		if i % 2 == 1 then
+			round(make("Frame", { BackgroundColor3 = C.Panel2, BackgroundTransparency = 0.6, BorderSizePixel = 0,
+				Position = UDim2.fromOffset(8, y - 2), Size = UDim2.new(1, -16, 0, 26) }, info), 5)
+		end
+		text(info, r[1], 13, C.Sub, Enum.Font.GothamMedium, { Position = UDim2.fromOffset(16, y), Size = UDim2.new(0.5, -16, 0, 22) })
+		text(info, r[2], 13, C.Text, Enum.Font.GothamBold, {
+			Position = UDim2.new(0.5, 0, 0, y), Size = UDim2.new(0.5, -16, 0, 22), TextXAlignment = Enum.TextXAlignment.Right,
+		})
+	end
+
+	local thanks = text(creditsPage, "Thanks for using NekoAdmin. Made with love, for everyone.", 12, C.Sub, Enum.Font.GothamMedium, {
+		Position = UDim2.fromOffset(0, 244), Size = UDim2.new(1, -8, 0, 18), TextXAlignment = Enum.TextXAlignment.Left,
+	})
+	local discordBtn = button(creditsPage, "Join the Discord", C.Panel2, UDim2.new(1, -8, 0, 34), UDim2.fromOffset(0, 268))
+	discordBtn.Activated:Connect(function() NX.openDiscord() end)
+end
 
 local cmdPage = pageFrame()
 local cmdSearch = textbox(cmdPage, "Search commands…", UDim2.new(1, -8, 0, 32))
@@ -5430,7 +5635,23 @@ logSink("♥ Neko Admin ready. Welcome, " .. player.DisplayName .. "!")
 do
 	NX.changelog = {
 		{
-			version = "v2.4", title = "Polish update", date = "29 Nov 2026", latest = true,
+			version = "v2.5", title = "Motion update", date = "29 Nov 2026", latest = true,
+			groups = {
+				{ "Menu", {
+					{ "Better open and close", "The panel springs in with a slide, shine and staggered tabs, and shrinks away when closed." },
+					{ "Backdrop options", "New toggles in Themes for a soft background blur and for darkening the game behind the menu." },
+				} },
+				{ "Watermark", {
+					{ "New animations", "It pops in with a spring when the script loads or you press the watermark key, and expanding reveals the info rows one by one." },
+				} },
+				{ "Pages", {
+					{ "Discord tab", "Shows the invite link with a Copy button." },
+					{ "New Credits page", "Cleaner layout with version info and a button that opens the Discord invite in the Discord app, or copies the link." },
+				} },
+			},
+		},
+		{
+			version = "v2.4", title = "Polish update", date = "29 Nov 2026",
 			groups = {
 				{ "Watermark", {
 					{ "Cleaner layout", "Striped info rows, a rotating arrow, a smaller resize handle, and it slides in and out when you toggle it." },
@@ -6177,7 +6398,7 @@ NX.TAB_ICONS = true
 NX.ICON_OF = {
 	Home = "home", User = "user", Players = "players", Tools = "sliders", Favorites = "star", Places = "pin",
 	Macros = "forward", Commands = "prompt", Plugins = "grid", Templates = "page", Server = "server",
-	Log = "list", ["What's added?"] = "plus", Themes = "drop", Settings = "gear", Credits = "heart",
+	Log = "list", ["What's added?"] = "plus", Themes = "drop", Settings = "gear", Discord = "chat", Credits = "heart",
 }
 NX.drawIcon = function(parent, name, color)
 	local h = make("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(16, 16), ClipsDescendants = true }, parent)
@@ -6237,6 +6458,8 @@ NX.drawIcon = function(parent, name, color)
 			local a = math.rad(i * 45)
 			rect(8 + 6.3 * math.cos(a) - 1.5, 8 + 6.3 * math.sin(a) - 1.25, 3, 2.5, i * 45, 0)
 		end
+	elseif name == "chat" then
+		rect(1.5, 2.5, 13, 9, 0, 3); rect(3.5, 9.5, 4, 4, 45, 1); rect(5, 5.2, 6, 1.5, 0, 1); rect(5, 8, 4, 1.5, 0, 1)
 	elseif name == "heart" then
 		rect(2, 2.5, 7, 7, 0, 3.5); rect(7, 2.5, 7, 7, 0, 3.5); rect(4.2, 5, 7.6, 7.6, 45, 1)
 	end
@@ -8480,6 +8703,16 @@ end)]==] },
 			CFG.Anim = v
 			NX.save("Anim", { on = v })
 		end, CFG.Anim)
+		toggleRow(scroll, "Blur", "Menu backdrop blur", "Softly blur and dim the game while the menu is open", function(v)
+			CFG.Blur = v
+			NX.save("Blur", { on = v })
+			if NX.fx and NX.fx.syncBlur then NX.fx.syncBlur() end
+		end, CFG.Blur)
+		toggleRow(scroll, "Dim", "Menu backdrop darkness", "Darken the game behind the menu while it's open", function(v)
+			CFG.Dim = v
+			NX.save("Dim", { on = v })
+			if NX.fx and NX.fx.syncDim then NX.fx.syncDim() end
+		end, CFG.Dim)
 		toggleRow(scroll, "Decor", "Seasonal decorations", "Cat ear hat and snow on the panel", function(v)
 			if NX.syncingDecor then return end
 			NX.themeState.decor = v
@@ -8494,6 +8727,48 @@ end)]==] },
 			NX.syncingDecor = false
 		end
 	end
+end
+
+local DISCORD_URL = "https://discord.gg/TZJpu7EjJ2"
+local discordPage = IS_MOBILE and scrollPage(200) or pageFrame()
+do
+	local card = make("Frame", {
+		BackgroundColor3 = C.Panel,
+		Position = UDim2.new(0, 0, 0, 0),
+		Size = UDim2.new(1, -8, 0, IS_MOBILE and 196 or 188),
+	}, discordPage)
+	round(card, 8)
+	stroke(card, C.Line, 1, 0.4)
+	local function line(str, size, color, font, y, h)
+		return text(card, str, size, color, font, {
+			Position = UDim2.new(0, 16, 0, y), Size = UDim2.new(1, -32, 0, h),
+			TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true,
+		})
+	end
+	line("Discord", 20, C.Text, Enum.Font.GothamBold, 14, 26)
+	line("A universal open source script for Roblox.", 14, C.Text, Enum.Font.GothamMedium, 48, 20)
+	line("Always free. Always open source.", 13, C.Sub, Enum.Font.GothamMedium, 70, 18)
+
+	local linkBox = make("Frame", {
+		BackgroundColor3 = C.Panel2, Position = UDim2.new(0, 16, 0, 108), Size = UDim2.new(1, -32, 0, 36),
+	}, card)
+	round(linkBox, 6)
+	stroke(linkBox, C.Line, 1, 0.4)
+	make("TextBox", {
+		BackgroundTransparency = 1, Text = DISCORD_URL, TextEditable = false, ClearTextOnFocus = false,
+		Font = Enum.Font.Code, TextSize = 14, TextColor3 = C.Text, TextXAlignment = Enum.TextXAlignment.Left,
+		Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0),
+	}, linkBox)
+
+	local copyBtn = button(card, "Copy link", C.Accent, UDim2.new(1, -32, 0, 34), UDim2.new(0, 16, 0, 152))
+	copyBtn.TextColor3 = C.BG
+	copyBtn.Activated:Connect(function()
+		if typeof(setclipboard) == "function" and pcall(setclipboard, DISCORD_URL) then
+			notify("Discord link copied", "ok")
+		else
+			notify("Can't copy here. Select the link and copy it.", "err")
+		end
+	end)
 end
 
 addPage("Home", "Quick actions and a live snapshot of your session", homePage)
@@ -8511,6 +8786,7 @@ addPage("Log", "What you've done this session", logPage)
 addPage("What's added?", "Everything new in each update", NX.changelogPage)
 addPage("Themes", "Accent colors, panel style and animations", themesPage)
 addPage("Settings", "Dragging, watermark, sounds and panel size", settingsPage)
+addPage("Discord", "Join the community, free and open source", discordPage)
 addPage("Credits", "Developer and watermark branding", creditsPage)
 showPage(pages[1])
 
@@ -8858,29 +9134,221 @@ toggle.MouseLeave:Connect(function()
 	tween(toggleScale, 0.16, { Scale = 1 })
 end)
 
+NX.fx = (function()
+	local E = NX.ease
+	local fx = { busy = false, pos = {} }
+	local DIM_T, BLUR_SIZE = 0.62, 10
+
+	local dim = make("Frame", {
+		Name = "MenuDim", BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 1,
+		BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 0, Visible = false,
+	}, gui)
+	dim:SetAttribute("NoRecolor", true)
+
+	local blur = Instance.new("BlurEffect")
+	blur.Name = "NekoMenuBlur"
+	blur.Size = 0
+	blur.Enabled = false
+	pcall(function() blur.Parent = Lighting end)
+	fx.blur = blur
+
+	local cover = make("Frame", {
+		Name = "OpenCover", BackgroundColor3 = win.BackgroundColor3, BorderSizePixel = 0,
+		Size = UDim2.fromScale(1, 1), ZIndex = 500, Visible = false,
+	}, win)
+	round(cover, 10)
+	make("UIGradient", {
+		Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(200, 200, 225)),
+		Rotation = 90,
+	}, cover)
+
+	local shine, shineGrad = NX.makeShine(win, 10, 0.88, 450)
+	local sweep = make("Frame", {
+		Name = "OpenSweep", BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+		Position = UDim2.new(0, 14, 0, 0), Size = UDim2.new(1, -28, 0, 2), ZIndex = 510, Visible = false,
+	}, win)
+	sweep:SetAttribute("NoRecolor", true)
+	local sweepGrad = make("UIGradient", {
+		Offset = Vector2.new(-1, 0),
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.32, 1),
+			NumberSequenceKeypoint.new(0.5, 0),
+			NumberSequenceKeypoint.new(0.68, 1), NumberSequenceKeypoint.new(1, 1),
+		}),
+	}, sweep)
+
+	local function activeEntry()
+		for _, e in ipairs(pages) do
+			if e.On then return e end
+		end
+	end
+	local function snapshot()
+		if fx.busy then return end
+		fx.pos = { win = win.Position, nav = navList.Position, title = pageTitle.Position, sub = pageSub.Position }
+	end
+	local function restore()
+		local p = fx.pos
+		if not p.win then return end
+		win.Position = p.win
+		navList.Position = p.nav
+		pageTitle.Position, pageSub.Position = p.title, p.sub
+		pageTitle.TextTransparency, pageSub.TextTransparency = 0, 0
+		for _, e in ipairs(pages) do
+			if e.On then e.Frame.Position = e.BasePos or e.Frame.Position end
+		end
+		cover.Visible, shine.Visible, sweep.Visible = false, false, false
+		NX.winStroke.Color, NX.winStroke.Thickness, NX.winStroke.Transparency = C.Line, 1.5, 0.08
+	end
+
+	fx.open = function()
+		snapshot()
+		fx.busy = true
+		local p = fx.pos
+		local target = currentScale()
+		win.Visible = true
+		if not CFG.Anim then
+			NX.stop(win)
+			winScale.Scale = target
+			restore()
+			fx.busy = false
+			return
+		end
+		cover.BackgroundColor3 = win.BackgroundColor3
+		cover.BackgroundTransparency = 0
+		cover.Visible = true
+		shine.Visible, sweep.Visible = true, true
+		sweepGrad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, C.Accent2), ColorSequenceKeypoint.new(0.5, C.Accent), ColorSequenceKeypoint.new(1, C.Accent2),
+		})
+		dim.Visible = true
+		blur.Enabled = CFG.Blur
+		local entry = activeEntry()
+		local pageBase = entry and (entry.BasePos or entry.Frame.Position)
+		local navOff = IS_MOBILE and Vector2.new(0, -12) or Vector2.new(-20, 0)
+		local dim0, blur0 = dim.BackgroundTransparency, blur.Size
+		local from = 0.86
+		NX.run(win, 1.0, function(t)
+			winScale.Scale = target * (from + (1 - from) * NX.spring(t, 2.3, 0.72))
+			win.Position = p.win + UDim2.fromOffset(0, 30 * (1 - E.outQuint(NX.unit(t, 0, 0.5))))
+			cover.BackgroundTransparency = E.outCubic(NX.unit(t, 0.04, 0.3))
+			local d = E.smooth(NX.unit(t, 0, 0.35))
+			dim.BackgroundTransparency = dim0 + ((CFG.Dim and DIM_T or 1) - dim0) * d
+			if CFG.Blur then blur.Size = blur0 + (BLUR_SIZE - blur0) * d end
+			local f = E.outCubic(NX.unit(t, 0, 0.7))
+			NX.winStroke.Color = C.Accent:Lerp(C.Line, f)
+			NX.winStroke.Thickness = 3 - 1.5 * f
+			NX.winStroke.Transparency = 0.08 * f
+			sweepGrad.Offset = Vector2.new(-1 + 2 * E.inOutCubic(NX.unit(t, 0.1, 0.6)), 0)
+			shineGrad.Offset = Vector2.new(-1 + 2 * E.inOutCubic(NX.unit(t, 0.18, 0.75)), 0)
+			local n = E.outQuint(NX.unit(t, 0.04, 0.5))
+			navList.Position = p.nav + UDim2.fromOffset(navOff.X * (1 - n), navOff.Y * (1 - n))
+			local a = E.outCubic(NX.unit(t, 0.12, 0.4))
+			pageTitle.Position = p.title + UDim2.fromOffset(16 * (1 - a), 0)
+			pageTitle.TextTransparency = 1 - a
+			local b = E.outCubic(NX.unit(t, 0.2, 0.4))
+			pageSub.Position = p.sub + UDim2.fromOffset(16 * (1 - b), 0)
+			pageSub.TextTransparency = 1 - b
+			if entry and entry.On then
+				local c = E.outQuint(NX.unit(t, 0.1, 0.55))
+				entry.Frame.Position = pageBase + UDim2.fromOffset(0, 22 * (1 - c))
+			end
+		end, function()
+			winScale.Scale = currentScale()
+			restore()
+			dim.BackgroundTransparency = CFG.Dim and DIM_T or 1
+			if CFG.Blur then blur.Size = BLUR_SIZE end
+			fx.busy = false
+		end)
+	end
+
+	fx.close = function()
+		snapshot()
+		fx.busy = true
+		local p = fx.pos
+		local function finish()
+			win.Visible = false
+			restore()
+			dim.Visible = false
+			dim.BackgroundTransparency = 1
+			blur.Enabled = false
+			blur.Size = 0
+			fx.busy = false
+		end
+		if not CFG.Anim then
+			NX.stop(win)
+			finish()
+			return
+		end
+		local s0 = winScale.Scale
+		local dim0, blur0 = dim.BackgroundTransparency, blur.Size
+		local c0 = cover.Visible and cover.BackgroundTransparency or 1
+		cover.BackgroundColor3 = win.BackgroundColor3
+		cover.Visible = true
+		NX.run(win, 0.2, function(t)
+			local a = NX.unit(t, 0, 0.2)
+			local e = a * a
+			winScale.Scale = s0 * (1 - 0.07 * e)
+			win.Position = p.win + UDim2.fromOffset(0, 14 * e)
+			cover.BackgroundTransparency = c0 * (1 - 0.65 * e)
+			NX.winStroke.Transparency = 0.08 + 0.7 * e
+			local d = E.smooth(a)
+			dim.BackgroundTransparency = dim0 + (1 - dim0) * d
+			blur.Size = blur0 * (1 - d)
+		end, function()
+			finish()
+			winScale.Scale = s0
+		end)
+	end
+
+	fx.syncDim = function()
+		if not (opened and CFG.Anim) then return end
+		dim.Visible = true
+		tween(dim, 0.3, { BackgroundTransparency = CFG.Dim and DIM_T or 1 })
+	end
+
+	fx.syncBlur = function()
+		if not (opened and CFG.Anim) then return end
+		blur.Enabled = true
+		tween(blur, 0.3, { Size = CFG.Blur and BLUR_SIZE or 0 })
+	end
+
+	fx.ripple = function()
+		if not CFG.Anim or not toggle.Visible then return end
+		local ap, as = toggle.AbsolutePosition, toggle.AbsoluteSize
+		local ring = make("Frame", {
+			BackgroundTransparency = 1, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(ap.X + as.X / 2, ap.Y + as.Y / 2),
+			Size = UDim2.fromOffset(as.X, as.Y), ZIndex = 2,
+		}, gui)
+		make("UICorner", { CornerRadius = UDim.new(0.5, 0) }, ring)
+		local rs = stroke(ring, C.Accent, 3, 0)
+		tween(ring, 0.55, { Size = UDim2.fromOffset(as.X * 2.4, as.Y * 2.4) }, Enum.EasingStyle.Quint)
+		tween(rs, 0.55, { Transparency = 1, Thickness = 1 })
+		task.delay(0.6, function() ring:Destroy() end)
+	end
+
+	return fx
+end)()
+
 local function setOpenState(v)
 	opened = v
 	if IS_MOBILE then toggle.Visible = not v end
 	if v then
 		uiSound("Open")
-		win.Visible = true
+		NX.fx.open()
 		if NX.earPerk then NX.earPerk() end
-		local target = currentScale()
-		winScale.Scale = target * 0.9
-		tween(winScale, 0.2, { Scale = target }, Enum.EasingStyle.Back)
 		refreshList()
 		if CFG.Anim and not IS_MOBILE then
 			for i, e in ipairs(pages) do
 				e.Label.TextTransparency = 1
-				task.delay(i * 0.015, function()
+				task.delay(0.1 + i * 0.022, function()
 					if shuttingDown then return end
-					tween(e.Label, 0.2, { TextTransparency = 0 })
+					tween(e.Label, 0.3, { TextTransparency = 0 })
 				end)
 			end
 		end
 	else
-		tween(winScale, 0.12, { Scale = winScale.Scale * 0.92 })
-		task.delay(0.12, function() if not shuttingDown and not opened then win.Visible = false end end)
+		NX.fx.close()
 	end
 end
 setOpen = function() setOpenState(not opened) end
@@ -8940,6 +9408,7 @@ trackConnection(UserInputService.InputEnded:Connect(function(input)
 		task.delay(0.1, function()
 			if not shuttingDown then tween(toggleScale, 0.16, { Scale = 1 }, Enum.EasingStyle.Back) end
 		end)
+		if not opened then NX.fx.ripple() end
 		setOpen()
 	else
 		if openerGoal then
@@ -8976,6 +9445,7 @@ NX.teardown = function()
 		sound:Destroy()
 		uiSounds[name] = nil
 	end
+	if NX.fx and NX.fx.blur then NX.fx.blur:Destroy() end
 	gui:Destroy()
 end
 closeLuaButton.Activated:Connect(NX.teardown)
@@ -8992,10 +9462,31 @@ do
 end
 if toggleTarget.custom then applyImage(toggleTarget, ASSETS.ToggleIcon, true) end
 if normId(ASSETS.Background) then setBackground(ASSETS.Background) end
+wmSetVisible(true)
 
 if NX.pluginsBoot then NX.pluginsBoot() end
 
-print("[NekoAdmin] ♥ v2.4 loaded (Thanks loves)")
+do
+	local compliments = {
+		"You have great taste.",
+		"Nice to see you, you're awesome.",
+		"You're looking great today.",
+		"Good choice, you clearly know what you're doing.",
+		"You make this look easy.",
+		"Thanks for being here, it means a lot.",
+		"Your good vibes are showing.",
+		"Everything's better with you around.",
+		"You've got style.",
+		"Great to have you, legend.",
+		"You're a star.",
+		"Smart move, you're on a roll.",
+		"You bring the good energy.",
+		"Welcome back, you're doing great.",
+	}
+	print(("[NekoAdmin] ♥ Executed NekoAdmin v2.5 in %.1fs · %s, %s"):format(
+		os.clock() - NX.t0, player.DisplayName, compliments[Random.new(math.floor(os.time() + os.clock() * 1e6 + tick() * 1e3) % 2147483647):NextInteger(1, #compliments)]
+	))
+end
 
 end
 
