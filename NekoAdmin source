@@ -302,6 +302,7 @@ end
 local ASSETS = {
 	Logo = "119987863701492",
 	ToggleIcon = "",
+	EmoteIcon = "",
 	Background = "",
 	BackgroundTransparency = 0.85,
 
@@ -644,59 +645,105 @@ local function notify(msg, kind)
 		return
 	end
 
-	local color = (kind == "ok" and C.Good) or (kind == "err" and C.Danger) or C.Sub
+	local color = (kind == "ok" and C.Good) or (kind == "err" and C.Danger) or C.Accent
+	local title = (kind == "ok" and "Done") or (kind == "err" and "Error") or "Notice"
 	local holder = gui.ToastHolder
 	msg = tostring(msg)
 
 	local live = {}
 	for _, c in ipairs(holder:GetChildren()) do
-		if c:IsA("Frame") then table.insert(live, c) end
+		if c:IsA("Frame") then
+			if c:GetAttribute("Msg") == msg then c:Destroy() else table.insert(live, c) end
+		end
 	end
 	while #live >= CFG.MaxToasts do
 		table.remove(live, 1):Destroy()
 	end
 
-	local WIDTH = IS_MOBILE and math.clamp(gui.AbsoluteSize.X - 24, 200, 280) or 250
-	local textSize = TextService:GetTextSize(msg, (IS_MOBILE and 13 or 12) + (Core.NEW and 1 or 0), Core.F.Base, Vector2.new(WIDTH - 22, 1000))
-	local height = math.max(30, textSize.Y + 16)
+	local WIDTH = IS_MOBILE and math.clamp(gui.AbsoluteSize.X - 24, 220, 320) or 300
+	local msgSize = TextService:GetTextSize(msg, (IS_MOBILE and 13 or 12) + (Core.NEW and 1 or 0), Core.F.Reg, Vector2.new(WIDTH - 62, 1000))
+	local height = math.max(50, msgSize.Y + 34)
+	local fromPos = IS_MOBILE and UDim2.fromOffset(0, 18) or UDim2.fromOffset(40, 0)
 
 	local wrap = make("Frame", {
 		Name = "Toast",
 		BackgroundTransparency = 1,
 		Size = UDim2.fromOffset(WIDTH, height),
 	}, holder)
+	wrap:SetAttribute("Msg", msg)
 
-	local t = make("Frame", {
-		BackgroundColor3 = Color3.fromRGB(22, 23, 28),
+	local t = make("CanvasGroup", {
+		BackgroundColor3 = C.Panel,
 		BorderSizePixel = 0,
-		Position = UDim2.fromOffset(WIDTH + 20, 0),
+		GroupTransparency = 1,
+		Position = fromPos,
 		Size = UDim2.fromScale(1, 1),
 	}, wrap)
-	round(t, 4)
-	stroke(t, C.Line, 1, 0.3)
+	round(t, 10)
+	stroke(t, color, 1, 0.6)
 
-	make("Frame", {
+	local badge = make("Frame", {
 		BackgroundColor3 = color,
+		BackgroundTransparency = 0.8,
 		BorderSizePixel = 0,
-		Size = UDim2.new(0, 2, 1, -8),
-		Position = UDim2.new(0, 0, 0, 4),
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 12, 0.5, -1),
+		Size = UDim2.fromOffset(26, 26),
 	}, t)
+	round(badge, 13):SetAttribute("NoRound", true)
+	local function bar(cx, cy, w, h, rot)
+		local f = make("Frame", {
+			BackgroundColor3 = color, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(cx, cy), Size = UDim2.fromOffset(w, h), Rotation = rot or 0,
+		}, badge)
+		round(f, math.min(w, h) / 2):SetAttribute("NoRound", true)
+	end
+	if kind == "ok" then
+		bar(10.6, 14.4, 6, 2.4, 45)
+		bar(15.6, 12.4, 11, 2.4, -50)
+	elseif kind == "err" then
+		bar(13, 13, 13, 2.4, 45)
+		bar(13, 13, 13, 2.4, -45)
+	else
+		bar(13, 8.2, 3, 3, 0)
+		bar(13, 15.4, 2.6, 8, 0)
+	end
 
-	text(t, msg, 12, C.Text, Core.F.Base, {
-		Position = UDim2.new(0, 12, 0, 0),
-		Size = UDim2.new(1, -18, 1, 0),
-		TextWrapped = true,
-		TextYAlignment = Enum.TextYAlignment.Center,
+	text(t, string.upper(title), 10, color, Core.F.Bold, {
+		Position = UDim2.new(0, 48, 0, 8), Size = UDim2.new(1, -60, 0, 14),
+	})
+	text(t, msg, 12, C.Text, Core.F.Reg, {
+		Position = UDim2.new(0, 48, 0, 22), Size = UDim2.new(1, -60, 1, -30),
+		TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
 	})
 
-	tween(t, 0.32, { Position = UDim2.fromOffset(0, 0) }, Core.BACK)
-	uiSound("Notify")
-	task.delay(CFG.ToastTime, function()
-		if not t.Parent then return end
-		tween(t, 0.18, { Position = UDim2.fromOffset(WIDTH + 20, 0) }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+	local bar2 = make("Frame", {
+		BackgroundColor3 = color,
+		BackgroundTransparency = 0.4,
+		BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 1, 0),
+		Size = UDim2.new(1, 0, 0, 2),
+	}, t)
+
+	local closing = false
+	local function close()
+		if closing or not wrap.Parent then return end
+		closing = true
+		tween(t, 0.2, { Position = fromPos, GroupTransparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
 		task.wait(0.2)
+		if not wrap.Parent then return end
+		tween(wrap, 0.15, { Size = UDim2.fromOffset(WIDTH, 0) }, Enum.EasingStyle.Quad)
+		task.wait(0.16)
 		wrap:Destroy()
-	end)
+	end
+	local hit = make("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 5 }, t)
+	hit.Activated:Connect(function() task.spawn(close) end)
+
+	tween(t, 0.32, { Position = UDim2.fromOffset(0, 0), GroupTransparency = 0 }, Core.BACK)
+	tween(bar2, CFG.ToastTime, { Size = UDim2.new(0, 0, 0, 2) }, Enum.EasingStyle.Linear)
+	uiSound("Notify")
+	task.delay(CFG.ToastTime, close)
 	if logSink then logSink(msg) end
 end
 
@@ -707,7 +754,7 @@ do
 		BackgroundTransparency = 1,
 		AnchorPoint = IS_MOBILE and Vector2.new(0.5, 1) or Vector2.new(1, 0),
 		Position = IS_MOBILE and UDim2.new(0.5, 0, 1, -64) or UDim2.new(1, -14, 0, 14),
-		Size = IS_MOBILE and UDim2.new(0, math.clamp(gui.AbsoluteSize.X - 24, 200, 280), 0.6, 0) or UDim2.new(0, 250, 1, -28),
+		Size = IS_MOBILE and UDim2.new(0, math.clamp(gui.AbsoluteSize.X - 24, 220, 320), 0.6, 0) or UDim2.new(0, 300, 1, -28),
 		ZIndex = IS_MOBILE and 50 or 1,
 	}, gui)
 	make("UIListLayout", {
@@ -2658,7 +2705,7 @@ end
 
 do
 	for _, k in ipairs({
-		"Freecam", "SoftFall", "AutoJump", "FreeMouse", "HideCoreGui", "HidePlayers",
+		"Freecam", "SoftFall", "FreeMouse", "HideCoreGui", "HidePlayers",
 		"HideNames", "MuteGame", "NightVision", "Grayscale", "NoPostFX",
 		"InstantPrompts", "Compass", "SessionClock", "CamClip", "DashKey",
 	}) do
@@ -2736,39 +2783,12 @@ do
 		end)
 	end
 
-	Core.jumpParams = RaycastParams.new()
-	Core.jumpParams.FilterType = Enum.RaycastFilterType.Exclude
-	Core.jumpParams.RespectCanCollide = true
-	Core.obstacleAhead = function(char, hum, root)
-		local dir = hum.MoveDirection
-		dir = Vector3.new(dir.X, 0, dir.Z)
-		if dir.Magnitude < 0.1 then return false end
-		dir = dir.Unit
-		Core.jumpParams.FilterDescendantsInstances = { char }
-		local feet = root.Position - Vector3.new(0, root.Size.Y / 2 + hum.HipHeight - 0.2, 0)
-		local reach = 2.6
-		local low = workspace:Raycast(feet + Vector3.new(0, 0.6, 0), dir * reach, Core.jumpParams)
-		if not low or math.abs(low.Normal.Y) > 0.6 then return false end
-		local jumpH = hum.UseJumpPower and (hum.JumpPower * hum.JumpPower / (2 * workspace.Gravity)) or hum.JumpHeight
-		local top = math.max(1.6, jumpH * 0.8)
-		local high = workspace:Raycast(feet + Vector3.new(0, top, 0), dir * reach, Core.jumpParams)
-		return high == nil
-	end
-
 	trackConnection(RunService.Heartbeat:Connect(function()
-		if shuttingDown then return end
-		if S.SoftFall or S.AutoJump then
-			local char, hum, root = parts()
-			if hum and root then
-				if S.SoftFall and root.AssemblyLinearVelocity.Y < -90 then
-					local v = root.AssemblyLinearVelocity
-					root.AssemblyLinearVelocity = Vector3.new(v.X, -90, v.Z)
-				end
-				if S.AutoJump and not S.Freecam and not hum.Sit and hum.Health > 0
-					and hum.FloorMaterial ~= Enum.Material.Air and Core.obstacleAhead(char, hum, root) then
-					hum.Jump = true
-				end
-			end
+		if shuttingDown or not S.SoftFall then return end
+		local _, hum, root = parts()
+		if hum and root and root.AssemblyLinearVelocity.Y < -90 then
+			local v = root.AssemblyLinearVelocity
+			root.AssemblyLinearVelocity = Vector3.new(v.X, -90, v.Z)
 		end
 	end))
 
@@ -3275,7 +3295,6 @@ end)
 
 toggleCmd("Freecam", "freecam", "Toggle freecam")
 toggleCmd("SoftFall", "softfall", "Toggle fall speed cap")
-toggleCmd("AutoJump", "autojump", "Toggle auto jump over obstacles")
 toggleCmd("AntiSit", "antisit", "Toggle anti-sit")
 toggleCmd("LockFov", "lockfov", "Toggle FOV lock")
 cmd("photo", "photo [seconds]", "Hide all UI for a few seconds so you can take a screenshot", function(a)
@@ -3527,6 +3546,10 @@ cmd("help", "help <command or word>", "Show a command's usage, or search command
 	return true, table.concat(hits, ", ")
 end)
 
+cmd("emoteid", "emoteid <id> [loop]", "Play any animation by ID", function(a)
+	if not Core.playEmoteId then return false, "Emote wheel isn't ready yet" end
+	return Core.playEmoteId(a[1], a[2] == "loop")
+end)
 cmd("emotes", "emotes", "Open the emote wheel", function()
 	if Core.openEmotes then Core.openEmotes() return true, "Emote wheel opened" end
 	return false, "Emote wheel isn't ready yet"
@@ -5196,7 +5219,6 @@ do
 	toggleRow(leftCol, "Swim", "Air Swim", "Swim through the air", function(v) S.Swim = v S.SetSwim(v) end)
 	toggleRow(leftCol, "Freecam", "Freecam", IS_MOBILE and "Stick moves, drag to look" or "WASD + E/Q, right mouse look", function(v) S.Freecam = v S.SetFreecam(v) end)
 	toggleRow(leftCol, "SoftFall", "Soft Fall", "Caps your falling speed", function(v) S.SoftFall = v end)
-	toggleRow(leftCol, "AutoJump", "Auto Jump", "Hop over ledges and obstacles in your way", function(v) S.AutoJump = v end)
 	toggleRow(leftCol, "FreeMouse", "Free Mouse", "Keep the cursor free", function(v) S.FreeMouse = v end)
 	toggleRow(leftCol, "HideCoreGui", "Hide Roblox UI", "Hides chat, player list, backpack", function(v) S.HideCoreGui = v S.SetHideCoreGui(v) end)
 	toggleRow(leftCol, "HidePlayers", "Hide Players", "Hide other players (local)", function(v) S.HidePlayers = v S.SetHidePlayers(v) end)
@@ -6159,54 +6181,7 @@ end
 
 local function buildRestUI()
 
-Core.openLink = function(url)
-	local GuiService = game:GetService("GuiService")
-	local tries = {
-		function() GuiService:OpenBrowserWindow(url) end,
-		function() if typeof(openurl) == "function" then openurl(url) else error("no openurl") end end,
-		function() if typeof(open_url) == "function" then open_url(url) else error("no open_url") end end,
-	}
-	for _, try in ipairs(tries) do
-		if pcall(try) then return true end
-	end
-	return false
-end
-
-Core.openDiscord = function()
-	local code = "TZJpu7EjJ2"
-	local link = "https://discord.gg/" .. code
-	if Core.openLink(link) then
-		notify("Opening Discord in your browser...", "ok")
-		return
-	end
-	local function fallback()
-		if typeof(setclipboard) == "function" and pcall(setclipboard, link) then
-			notify("Couldn't open a browser here, link copied instead", "ok")
-		else
-			notify("Couldn't open Discord. Invite: " .. link, "err")
-		end
-	end
-	local req = (typeof(request) == "function" and request) or (typeof(http_request) == "function" and http_request)
-	if not req and typeof(syn) == "table" and typeof(syn.request) == "function" then req = syn.request end
-	if not req then fallback() return end
-	task.spawn(function()
-		for port = 6463, 6466 do
-			local ok, res = pcall(req, {
-				Url = "http://127.0.0.1:" .. port .. "/rpc?v=1",
-				Method = "POST",
-				Headers = { ["Content-Type"] = "application/json", ["Origin"] = "https://discord.com" },
-				Body = Core.Http:JSONEncode({ cmd = "INVITE_BROWSER", args = { code = code }, nonce = Core.Http:GenerateGUID(false) }),
-			})
-			if ok and type(res) == "table" and (res.Success or res.StatusCode == 200) then
-				notify("Opening the Discord invite in the Discord app...", "ok")
-				return
-			end
-		end
-		fallback()
-	end)
-end
-
-local creditsPage = IS_MOBILE and scrollPage(312) or pageFrame()
+local creditsPage = IS_MOBILE and scrollPage(270) or pageFrame()
 do
 	local head = make("Frame", { BackgroundColor3 = C.Panel, Size = UDim2.new(1, -8, 0, 88) }, creditsPage)
 	round(head, 8)
@@ -6230,7 +6205,7 @@ do
 	local info = make("Frame", { BackgroundColor3 = C.Panel, Position = UDim2.fromOffset(0, 96), Size = UDim2.new(1, -8, 0, 138) }, creditsPage)
 	round(info, 8)
 	stroke(info, C.Line, 1, 0.4)
-	local rows = { { "Version", "v3.0" }, { "Price", "Free" }, { "Source", "Open source" }, { "Platform", "Universal" } }
+	local rows = { { "Version", "v3.3" }, { "Price", "Free" }, { "Source", "Open source" }, { "Platform", "Universal" } }
 	for i, r in ipairs(rows) do
 		local y = 10 + (i - 1) * 28
 		if i % 2 == 1 then
@@ -6246,8 +6221,6 @@ do
 	local thanks = text(creditsPage, "Thanks for using NekoAdmin. Made with love, for everyone.", 12, C.Sub, Core.F.Reg, {
 		Position = UDim2.fromOffset(0, 244), Size = UDim2.new(1, -8, 0, 18), TextXAlignment = Enum.TextXAlignment.Left,
 	})
-	local discordBtn = button(creditsPage, "Join the Discord", C.Panel2, UDim2.new(1, -8, 0, 34), UDim2.fromOffset(0, 268))
-	discordBtn.Activated:Connect(function() Core.openDiscord() end)
 end
 
 local cmdPage = pageFrame()
@@ -6329,7 +6302,25 @@ logSink("♥ Neko Admin ready. Welcome, " .. player.DisplayName .. "!")
 do
 	Core.changelog = {
 		{
-			version = "v3.2", title = "Fixes and Extras", date = "1 Dec 2026", latest = true,
+			version = "v3.3", title = "Emote update", date = "2 Dec 2026", latest = true,
+			groups = {
+				{ "Emotes", {
+					{ "New icons", "Every emote wheel icon was redrawn: a cleaner hand for Wave and Point, a sparkle for Cheer, a proper face for Laugh, new dance poses and a music note." },
+					{ "Custom emote", "A new Custom slot on the wheel plays any animation by ID. Paste an ID or a link, pick Loop if you want it repeating, and your last 4 IDs are kept. Also the emoteid command." },
+					{ "Key 9", "The wheel now has nine slots, so press 1 to 9 to pick." },
+					{ "Works in more games", "The wheel now uses the game's own emotes first, and only plays the animation itself if the game refuses." },
+				} },
+				{ "Notifications", {
+					{ "Cleaner popups", "Notifications are rounder and wider, with a check, cross or info icon, a small title, a thin timer line, and a smooth slide in and out. Tap one to dismiss it, and repeats of the same message replace each other instead of stacking." },
+				} },
+				{ "Removed", {
+					{ "Auto Jump", "The toggle and the autojump command are gone." },
+					{ "Join Discord button", "The button is gone. The Discord tab now just shows the invite link with a Copy link button, and Credits no longer has a Discord button." },
+				} },
+			},
+		},
+		{
+			version = "v3.2", title = "Fixes and Extras", date = "1 Dec 2026",
 			groups = {
 				{ "Fixes", {
 					{ "Nest and Themes", "Sub-tabs now always show their own content instead of coming up empty." },
@@ -6447,7 +6438,7 @@ do
 					PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
 				}, row)
 				make("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, row)
-				text(row, "+  " .. item[1], 13, C.Text, Core.F.Bold, {
+				text(row, (group[1] == "Removed" and "-  " or "+  ") .. item[1], 13, C.Text, Core.F.Bold, {
 					Size = UDim2.new(1, 0, 0, 17), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, LayoutOrder = 1,
 				})
 				text(row, item[2], 11, C.Sub, Core.F.Reg, {
@@ -7391,6 +7382,67 @@ Core.ICON_DATA.paw = {
 	{ "f", 9.8, 2.6, 3.8, 5, 1.9, 4 },
 	{ "f", 13.8, 7, 3.8, 4.8, 1.9, 12 },
 	{ "f", 4.6, 10.2, 10.8, 7.4, 3.7, 0 },
+}
+Core.ICON_DATA.ewave = {
+	{ "f", 5, 9.2, 9.2, 8.6, 4.2, 0 },
+	{ "f", 3.45, 6.85, 5.1, 2.2, 1.1, -90 },
+	{ "f", 4.75, 5.75, 7.3, 2.2, 1.1, -90 },
+	{ "f", 7.35, 5.95, 6.9, 2.2, 1.1, -90 },
+	{ "f", 10.75, 6.95, 4.9, 2.2, 1.1, -90 },
+	{ "f", 2.1, 11.7, 4.81, 2.4, 1.2, -135 },
+	{ "f", 15.34, 5.8, 2.91, 1.6, 0.8, 74.05 },
+	{ "f", 16.69, 4.5, 3.52, 1.6, 0.8, 75.17 },
+}
+Core.ICON_DATA.epoint = {
+	{ "f", 2.4, 7.4, 8.4, 9.2, 3.6, 0 },
+	{ "f", 8.2, 8, 9.2, 2.8, 1.4, 0 },
+	{ "f", 3.6, 4.6, 3.6, 2.4, 1.2, -90 },
+}
+Core.ICON_DATA.echeer = {
+	{ "f", 2.4, 8.9, 15.2, 2.2, 1.1, 90 },
+	{ "f", 2.4, 8.9, 15.2, 2.2, 1.1, 0 },
+	{ "f", 2.36, 8.9, 15.27, 2.2, 1.1, 45 },
+	{ "f", 2.36, 8.9, 15.27, 2.2, 1.1, 135 },
+	{ "f", 7.5, 7.5, 5, 5, 2.5, 0 },
+}
+Core.ICON_DATA.elaugh = {
+	{ "o", 2, 2, 16, 16, 8, 2.2, 0 },
+	{ "f", 5.8, 6.2, 2.4, 2.4, 1.2, 0 },
+	{ "f", 11.8, 6.2, 2.4, 2.4, 1.2, 0 },
+	{ "f", 6.6, 10.6, 6.8, 3.4, 1.7, 0 },
+}
+Core.ICON_DATA.edance = {
+	{ "f", 7.9, 1.1, 4.2, 4.2, 2.1, 0 },
+	{ "f", 7, 7.9, 6, 2.2, 1.1, 90 },
+	{ "f", 4.07, 5.5, 6.26, 2.2, 1.1, -153.43 },
+	{ "f", 9.67, 5.5, 6.26, 2.2, 1.1, -26.57 },
+	{ "f", 5.02, 13.7, 6.55, 2.2, 1.1, 121.26 },
+	{ "f", 8.42, 13.7, 6.55, 2.2, 1.1, 58.74 },
+}
+Core.ICON_DATA.edance2 = {
+	{ "f", 5.9, 1.1, 4.2, 4.2, 2.1, 0 },
+	{ "f", 6.3, 7.9, 6.39, 2.2, 1.1, 69.86 },
+	{ "f", 8.42, 5, 6.77, 2.2, 1.1, -34.16 },
+	{ "f", 3.54, 8.1, 5.73, 2.2, 1.1, 155.22 },
+	{ "f", 5.62, 13.7, 6.55, 2.2, 1.1, 121.26 },
+	{ "f", 9.96, 12.7, 5.69, 2.2, 1.1, 39.29 },
+}
+Core.ICON_DATA.edance3 = {
+	{ "f", 3.2, 12.6, 6, 4.4, 2.2, -20 },
+	{ "f", 11.4, 10.6, 6, 4.4, 2.2, -20 },
+	{ "f", 3.7, 8.4, 9.4, 1.8, 0.9, -90 },
+	{ "f", 12, 6.5, 9.2, 1.8, 0.9, -90 },
+	{ "f", 8.3, 2.6, 8.4, 2.6, 1.3, -12.38 },
+}
+Core.ICON_DATA.estop = {
+	{ "o", 2, 2, 16, 16, 8, 2.2, 0 },
+	{ "f", 6.6, 6.6, 6.8, 6.8, 1.6, 0 },
+}
+Core.ICON_DATA.ecustom = {
+	{ "f", -0.03, 9.05, 14.05, 1.9, 0.95, 94.9 },
+	{ "f", 5.97, 9.05, 14.05, 1.9, 0.95, 94.9 },
+	{ "f", 3.2, 6.45, 13.6, 1.9, 0.95, 0 },
+	{ "f", 3, 11.65, 13.6, 1.9, 0.95, 0 },
 }
 Core.drawIcon = function(parent, name, color, size)
 	size = size or 16
@@ -10250,12 +10302,12 @@ end)]==] },
 end
 
 local DISCORD_URL = "https://discord.gg/TZJpu7EjJ2"
-local discordPage = IS_MOBILE and scrollPage(250) or pageFrame()
+local discordPage = IS_MOBILE and scrollPage(212) or pageFrame()
 do
 	local card = make("Frame", {
 		BackgroundColor3 = C.Panel,
 		Position = UDim2.new(0, 0, 0, 0),
-		Size = UDim2.new(1, -8, 0, IS_MOBILE and 244 or 236),
+		Size = UDim2.new(1, -8, 0, IS_MOBILE and 204 or 196),
 	}, discordPage)
 	round(card, 8)
 	stroke(card, C.Line, 1, 0.4)
@@ -10274,16 +10326,17 @@ do
 	}, card)
 	round(linkBox, 6)
 	stroke(linkBox, C.Line, 1, 0.4)
-	make("TextBox", {
-		BackgroundTransparency = 1, Text = DISCORD_URL, TextEditable = false, ClearTextOnFocus = false,
+	local linkText = make("TextBox", {
+		BackgroundTransparency = 1, Text = DISCORD_URL, TextEditable = true, ClearTextOnFocus = false,
 		Font = Enum.Font.Code, TextSize = 14, TextColor3 = C.Text, TextXAlignment = Enum.TextXAlignment.Left,
 		Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0),
 	}, linkBox)
+	linkText:GetPropertyChangedSignal("Text"):Connect(function()
+		if linkText.Text ~= DISCORD_URL then linkText.Text = DISCORD_URL end
+	end)
 
-	local joinBtn = button(card, "Join Discord (opens your browser)", C.Accent, UDim2.new(1, -32, 0, 34), UDim2.new(0, 16, 0, 152))
-	joinBtn.TextColor3 = C.BG
-	joinBtn.Activated:Connect(function() Core.openDiscord() end)
-	local copyBtn = button(card, "Copy link", C.Panel2, UDim2.new(1, -32, 0, 34), UDim2.new(0, 16, 0, 194))
+	local copyBtn = button(card, "Copy link", C.Accent, UDim2.new(1, -32, 0, 34), UDim2.new(0, 16, 0, 152))
+	copyBtn.TextColor3 = C.BG
 	copyBtn.Activated:Connect(function()
 		if typeof(setclipboard) == "function" and pcall(setclipboard, DISCORD_URL) then
 			notify("Discord link copied", "ok")
@@ -12403,58 +12456,458 @@ do
 end
 
 do
-	local wheel = make("Frame", {
-		Name = "NekoEmoteWheel", BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.5,
+	local wheel = make("TextButton", {
+		Name = "NekoEmoteWheel", Text = "", AutoButtonColor = false,
+		BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.45,
 		Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 60, Active = true,
 	}, gui)
 	wheel:SetAttribute("NoRecolor", true)
+	local kit = {
+		cache = setmetatable({}, { __mode = "k" }),
+		conns = {},
+		buttons = {},
+		track = nil,
+		name = nil,
+		hovered = nil,
+		shown = false,
+		token = 0,
+		fitScale = 1,
+		R = IS_MOBILE and 100 or 124,
+		B = IS_MOBILE and 64 or 74,
+		hubSize = IS_MOBILE and 76 or 92,
+		loops = { dance = true, dance2 = true, dance3 = true },
+		keys = {
+			[Enum.KeyCode.One] = 1, [Enum.KeyCode.Two] = 2, [Enum.KeyCode.Three] = 3, [Enum.KeyCode.Four] = 4,
+			[Enum.KeyCode.Five] = 5, [Enum.KeyCode.Six] = 6, [Enum.KeyCode.Seven] = 7, [Enum.KeyCode.Eight] = 8, [Enum.KeyCode.Nine] = 9,
+		},
+		ids = {
+			R15 = {
+				wave = { "rbxassetid://507770239" },
+				point = { "rbxassetid://507770453" },
+				cheer = { "rbxassetid://507770677" },
+				laugh = { "rbxassetid://507770818" },
+				dance = { "rbxassetid://507771019" },
+				dance2 = { "rbxassetid://507776043" },
+				dance3 = { "rbxassetid://507777268" },
+			},
+			R6 = {
+				wave = { "rbxassetid://128777973" },
+				point = { "rbxassetid://128853357" },
+				cheer = { "rbxassetid://129423030" },
+				laugh = { "rbxassetid://129423131" },
+				dance = { "rbxassetid://182435998", "rbxassetid://182491037", "rbxassetid://182491065" },
+				dance2 = { "rbxassetid://182436842", "rbxassetid://182491248", "rbxassetid://182491277" },
+				dance3 = { "rbxassetid://182436935", "rbxassetid://182491368", "rbxassetid://182491423" },
+			},
+		},
+	}
+	kit.size = (kit.R + kit.B / 2) * 2 + 24
 	local ring = make("Frame", {
 		BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(300, 300),
+		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(kit.size, kit.size),
 	}, wheel)
-	local function play(name)
+	local scale = make("UIScale", { Scale = 1 }, ring)
+	local emotes = {
+		{ key = "wave", label = "Wave", icon = "ewave" },
+		{ key = "point", label = "Point", icon = "epoint" },
+		{ key = "cheer", label = "Cheer", icon = "echeer" },
+		{ key = "laugh", label = "Laugh", icon = "elaugh" },
+		{ key = "dance", label = "Dance", icon = "edance" },
+		{ key = "dance2", label = "Dance 2", icon = "edance2" },
+		{ key = "dance3", label = "Dance 3", icon = "edance3" },
+		{ key = "custom", label = "Custom", icon = "ecustom", custom = true },
+		{ label = "Stop", icon = "estop" },
+	}
+
+	function kit.paint()
+		for _, e in ipairs(kit.buttons) do
+			if e.data.key then
+				tween(e.btn, 0.15, { BackgroundColor3 = kit.name == e.data.key and C.Accent or C.Panel2 })
+			end
+		end
+	end
+	function kit.clear()
+		for _, c in ipairs(kit.conns) do c:Disconnect() end
+		table.clear(kit.conns)
+		local t = kit.track
+		kit.track = nil
+		kit.name = nil
+		if t then pcall(function() t:Stop(0.15) end) end
+		kit.paint()
+	end
+	function kit.load(animator, id)
+		local bucket = kit.cache[animator]
+		if not bucket then
+			bucket = {}
+			kit.cache[animator] = bucket
+		end
+		if bucket[id] then return bucket[id] end
+		local anim = Instance.new("Animation")
+		anim.AnimationId = id
+		local ok, track = pcall(function() return animator:LoadAnimation(anim) end)
+		if not ok or not track then return nil end
+		bucket[id] = track
+		return track
+	end
+	local function play(name, override)
 		local _, hum = parts()
 		if not hum then notify("Character missing", "err") return end
+		local animator = hum:FindFirstChildOfClass("Animator")
+		if not animator then
+			animator = Instance.new("Animator")
+			animator.Parent = hum
+		end
 		if not name then
-			for _, t in ipairs(hum:GetPlayingAnimationTracks()) do t:Stop() end
+			kit.clear()
+			for _, t in ipairs(animator:GetPlayingAnimationTracks()) do
+				local pr = t.Priority
+				if pr ~= Enum.AnimationPriority.Core and pr ~= Enum.AnimationPriority.Idle and pr ~= Enum.AnimationPriority.Movement then
+					t:Stop(0.15)
+				end
+			end
 			return
 		end
-		local ok, res = pcall(function() return hum:PlayEmote(name) end)
-		if not (ok and res) then notify("Emote Wheel not working as of now", "err") end
+		if not override then
+			kit.clear()
+			local okE, resE = pcall(function() return hum:PlayEmote(name) end)
+			if okE and resE then
+				kit.name = name
+				kit.paint()
+				local startedE = os.clock()
+				table.insert(kit.conns, hum.Running:Connect(function(speed)
+					if speed > 0.5 and os.clock() - startedE > 0.3 then kit.clear() end
+				end))
+				table.insert(kit.conns, hum.Jumping:Connect(function(active)
+					if active then kit.clear() end
+				end))
+				return
+			end
+		end
+		local rig = hum.RigType == Enum.HumanoidRigType.R6 and "R6" or "R15"
+		local list = override and { override.id } or kit.ids[rig][name]
+		if not list then notify("Emote unavailable for " .. rig, "err") return end
+		local track = kit.load(animator, list[math.random(#list)])
+		if override then
+			local function ready(t)
+				local t0 = os.clock()
+				while t.Length == 0 and os.clock() - t0 < 1.5 do task.wait() end
+				return t.Length > 0
+			end
+			if not (track and ready(track)) then
+				kit.cache[animator][list[1]] = nil
+				track = nil
+				local alt = Core.resolveAnim and Core.resolveAnim(override.num)
+				if alt then
+					local t2 = kit.load(animator, alt)
+					if t2 and ready(t2) then track = t2 else kit.cache[animator][alt] = nil end
+				end
+			end
+		end
+		if not track and override then
+			notify("Couldn't load that animation. Try the animation asset ID, and make sure it matches your rig (R6 or R15).", "err")
+			return
+		end
+		if not track then
+			notify("Emote failed to load. Stand still and try again.", "err")
+			return
+		end
+		kit.clear()
+		track.Priority = Enum.AnimationPriority.Action
+		track.Looped = (override and override.loop == true) or kit.loops[name] == true
+		track:Play(0.15)
+		kit.track = track
+		kit.name = name
+		kit.paint()
+		local started = os.clock()
+		local wasMoving = hum.MoveDirection.Magnitude > 0.1
+		table.insert(kit.conns, track.Stopped:Connect(function()
+			if kit.track == track then kit.clear() end
+		end))
+		table.insert(kit.conns, hum.Running:Connect(function(speed)
+			local moving = speed > 0.5
+			if moving and not wasMoving and os.clock() - started > 0.2 then kit.clear() end
+			wasMoving = moving
+		end))
+		table.insert(kit.conns, hum.Jumping:Connect(function(active)
+			if active then kit.clear() end
+		end))
 	end
-	local emotes = {
-		{ "Wave", "wave" }, { "Point", "point" }, { "Cheer", "cheer" }, { "Laugh", "laugh" },
-		{ "Dance", "dance" }, { "Dance 2", "dance2" }, { "Dance 3", "dance3" }, { "Stop", nil },
-	}
-	local R = IS_MOBILE and 98 or 110
+
+	do
+		local disc = make("Frame", {
+			BackgroundColor3 = C.Side, BackgroundTransparency = 0.12, AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(kit.size - 8, kit.size - 8), Active = true,
+		}, ring)
+		make("UICorner", { CornerRadius = UDim.new(0.5, 0) }, disc)
+		stroke(disc, C.Accent, 2, 0.35)
+		make("UIGradient", { Rotation = 90, Color = ColorSequence.new(C.Panel, C.BG) }, disc)
+		local orbit = make("Frame", {
+			BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(kit.R * 2, kit.R * 2),
+		}, ring)
+		make("UICorner", { CornerRadius = UDim.new(0.5, 0) }, orbit)
+		stroke(orbit, C.Accent2, 1.5, 0.7)
+	end
+
 	for i, e in ipairs(emotes) do
 		local a = (i - 1) / #emotes * math.pi * 2 - math.pi / 2
+		local isStop = e.key == nil
 		local b = make("TextButton", {
-			Text = e[1], Font = Core.F.Bold, TextSize = 12, TextColor3 = C.Text,
-			BackgroundColor3 = e[2] and C.Panel2 or C.Danger, AutoButtonColor = false,
+			Text = "", AutoButtonColor = false,
+			BackgroundColor3 = isStop and C.Danger or C.Panel2,
 			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(0.5, math.cos(a) * R, 0.5, math.sin(a) * R),
-			Size = UDim2.fromOffset(62, 62),
+			Position = UDim2.new(0.5, math.cos(a) * kit.R, 0.5, math.sin(a) * kit.R),
+			Size = UDim2.fromOffset(kit.B, kit.B),
 		}, ring)
-		round(b, 31)
-		stroke(b, C.Accent, 2)
-		b.Activated:Connect(function()
-			uiSound("Click")
-			play(e[2])
-			wheel.Visible = false
-		end)
+		round(b, kit.B / 2)
+		local st = stroke(b, isStop and C.Danger or C.Accent, 2, 0.4)
+		local bs = make("UIScale", { Scale = 1 }, b)
+		local ic = Core.drawIcon(b, e.icon, C.Text, IS_MOBILE and 26 or 32)
+		ic.Name = "Icon"
+		ic.AnchorPoint = Vector2.new(0.5, 0.5)
+		ic.Position = UDim2.fromScale(0.5, 0.38)
+		make("TextLabel", {
+			Name = "Name", Text = e.label, Font = Core.F.Semi, TextSize = IS_MOBILE and 10 or 11, TextColor3 = C.Text,
+			BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.76), Size = UDim2.fromScale(0.9, 0.2),
+		}, b)
+		kit.buttons[i] = { btn = b, stroke = st, scale = bs, data = e }
+		b.MouseEnter:Connect(function() kit.hover(i) end)
+		b.MouseLeave:Connect(function() kit.hover(nil) end)
+		b.Activated:Connect(function() kit.pick(i) end)
 	end
-	local center = make("TextButton", {
-		Text = "✕", Font = Core.F.Bold, TextSize = 18, TextColor3 = C.Text,
-		BackgroundColor3 = C.Panel, AutoButtonColor = false, AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(52, 52),
-	}, ring)
-	round(center, 26)
-	stroke(center, C.Line, 2)
-	center.Activated:Connect(function() wheel.Visible = false end)
+
+	do
+		local hub = make("TextButton", {
+			Text = "", AutoButtonColor = false, BackgroundColor3 = C.Panel, AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(kit.hubSize, kit.hubSize),
+		}, ring)
+		round(hub, kit.hubSize / 2)
+		stroke(hub, C.Accent, 2.5)
+		make("UIGradient", { Rotation = 90, Color = ColorSequence.new(C.Panel2, C.Panel) }, hub)
+		kit.hubIcons = {}
+		local function addHubIcon(key, name, col)
+			local ic = Core.drawIcon(hub, name, col, IS_MOBILE and 30 or 36)
+			ic.AnchorPoint = Vector2.new(0.5, 0.5)
+			ic.Position = UDim2.fromScale(0.5, 0.4)
+			ic.Visible = false
+			kit.hubIcons[key] = ic
+		end
+		addHubIcon("close", "paw", C.Accent)
+		for i, e in ipairs(emotes) do addHubIcon(i, e.icon, C.Text) end
+		kit.hubIcons.close.Visible = true
+		kit.hubImg = make("ImageLabel", {
+			BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), ScaleType = Enum.ScaleType.Fit,
+			Position = UDim2.fromScale(0.5, 0.4), Visible = false,
+			Size = UDim2.fromOffset(IS_MOBILE and 30 or 36, IS_MOBILE and 30 or 36),
+		}, hub)
+		kit.hasImg = normId(ASSETS.EmoteIcon) ~= nil
+		if kit.hasImg then
+			kit.hubIcons.close.Visible = false
+			applyImage({ img = kit.hubImg }, ASSETS.EmoteIcon, true)
+		end
+		kit.hubName = make("TextLabel", {
+			Text = "Close", Font = Core.F.Semi, TextSize = IS_MOBILE and 11 or 12, TextColor3 = C.Sub,
+			BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.76), Size = UDim2.fromScale(0.9, 0.2),
+		}, hub)
+		hub.Activated:Connect(function() kit.hide() end)
+		if not IS_MOBILE then
+			make("TextLabel", {
+				Text = "Esc to close   ·   1-9 to pick", Font = Core.F.Semi, TextSize = 12, TextColor3 = C.Sub,
+				BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0),
+				Position = UDim2.new(0.5, 0, 1, 8), Size = UDim2.fromOffset(kit.size, 18),
+			}, ring)
+		end
+	end
+
+	function kit.hover(i)
+		local prev = kit.hovered
+		if prev and prev ~= i then
+			local p = kit.buttons[prev]
+			tween(p.scale, 0.12, { Scale = 1 })
+			tween(p.stroke, 0.12, { Transparency = 0.4 })
+		end
+		kit.hovered = i
+		local e = i and kit.buttons[i]
+		if e then
+			tween(e.scale, 0.14, { Scale = 1.14 }, Core.BACK)
+			tween(e.stroke, 0.12, { Transparency = 0 })
+			for k, ic in pairs(kit.hubIcons) do ic.Visible = k == i end
+			kit.hubImg.Visible = false
+			kit.hubName.Text = e.data.label
+		else
+			for k, ic in pairs(kit.hubIcons) do ic.Visible = k == "close" and not kit.hasImg end
+			kit.hubImg.Visible = kit.hasImg
+			kit.hubName.Text = "Close"
+		end
+	end
+	function kit.fit()
+		local v = gui.AbsoluteSize
+		local m = math.min(v.X, v.Y - (IS_MOBILE and 0 or 40))
+		kit.fitScale = math.clamp(m / (kit.size + 24), 0.5, 1)
+	end
+	function kit.show()
+		kit.token = kit.token + 1
+		local tk = kit.token
+		kit.shown = true
+		wheel.Visible = true
+		kit.fit()
+		kit.hover(nil)
+		if CFG.Anim then
+			wheel.BackgroundTransparency = 1
+			scale.Scale = kit.fitScale * 0.7
+			tween(wheel, 0.2, { BackgroundTransparency = 0.45 })
+			tween(scale, 0.3, { Scale = kit.fitScale }, Core.BACK)
+			for i, e in ipairs(kit.buttons) do
+				e.scale.Scale = 0
+				task.delay(0.02 + i * 0.025, function()
+					if shuttingDown or kit.token ~= tk then return end
+					tween(e.scale, 0.24, { Scale = 1 }, Core.BACK)
+				end)
+			end
+		else
+			wheel.BackgroundTransparency = 0.45
+			scale.Scale = kit.fitScale
+			for _, e in ipairs(kit.buttons) do e.scale.Scale = 1 end
+		end
+		kit.paint()
+	end
+	function kit.hide()
+		if not kit.shown then return end
+		kit.shown = false
+		kit.token = kit.token + 1
+		local tk = kit.token
+		kit.hover(nil)
+		if CFG.Anim then
+			tween(wheel, 0.14, { BackgroundTransparency = 1 })
+			tween(scale, 0.14, { Scale = kit.fitScale * 0.8 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+			task.delay(0.16, function()
+				if kit.token == tk then wheel.Visible = false end
+			end)
+		else
+			wheel.Visible = false
+		end
+	end
+	function kit.pick(i)
+		local e = kit.buttons[i]
+		if not e then return end
+		uiSound("Click")
+		kit.hide()
+		if e.data.custom then
+			kit.openCustom()
+			return
+		end
+		play(e.data.key)
+	end
+
+	kit.saved = Core.load("EmoteIDs", { recent = {}, loop = false })
+	if type(kit.saved.recent) ~= "table" then kit.saved.recent = {} end
+	Core.resolveAnim = function(num)
+		local ok, objs = pcall(function() return game:GetObjects("rbxassetid://" .. num) end)
+		if not ok or type(objs) ~= "table" then return nil end
+		for _, o in ipairs(objs) do
+			local a = o:IsA("Animation") and o or o:FindFirstChildWhichIsA("Animation", true)
+			if a and a.AnimationId ~= "" then return a.AnimationId end
+			local k = o:IsA("KeyframeSequence") and o or o:FindFirstChildWhichIsA("KeyframeSequence", true)
+			if k then
+				local ok2, hash = pcall(function()
+					return game:GetService("KeyframeSequenceProvider"):RegisterKeyframeSequence(k)
+				end)
+				if ok2 and hash then return hash end
+			end
+		end
+		return nil
+	end
+	Core.playEmoteId = function(raw, loop)
+		local id = normId(raw)
+		if not id then return false, "Give a numeric animation ID" end
+		task.spawn(play, "custom", { id = "rbxassetid://" .. id, num = id, loop = loop == true })
+		return true, "Playing animation " .. id
+	end
+	do
+		local cm = make("Frame", {
+			Name = "NekoCustomEmote", BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.45,
+			Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 85, Active = true,
+		}, gui)
+		cm:SetAttribute("NoRecolor", true)
+		local cc = make("Frame", {
+			BackgroundColor3 = C.Panel, AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, 0, IS_MOBILE and 0.32 or 0.5, 0),
+			Size = UDim2.fromOffset(IS_MOBILE and 300 or 340, 232),
+		}, cm)
+		round(cc, 12)
+		stroke(cc, C.Accent, 1.5)
+		text(cc, "Custom emote", 16, C.Text, Core.F.Black, { Position = UDim2.new(0, 16, 0, 12), Size = UDim2.new(1, -32, 0, 22) })
+		text(cc, "Paste an animation ID or a link to one.", 12, C.Sub, Core.F.Reg, { Position = UDim2.new(0, 16, 0, 36), Size = UDim2.new(1, -32, 0, 18) })
+		local idBox = textbox(cc, "Animation ID", UDim2.new(1, -32, 0, 36), UDim2.new(0, 16, 0, 62))
+		local recentRow = make("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0, 16, 0, 106), Size = UDim2.new(1, -32, 0, 26) }, cc)
+		make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, recentRow)
+		local loopBtn = button(cc, "", C.Panel2, UDim2.new(1, -32, 0, 30), UDim2.new(0, 16, 0, 140))
+		local function paintLoop()
+			loopBtn.Text = kit.saved.loop and "Loop: on" or "Loop: off"
+			tween(loopBtn, 0.15, { BackgroundColor3 = kit.saved.loop and C.Accent or C.Panel2 })
+			loopBtn.TextColor3 = kit.saved.loop and C.BG or C.Text
+		end
+		loopBtn.Activated:Connect(function()
+			kit.saved.loop = not kit.saved.loop
+			Core.save("EmoteIDs", kit.saved)
+			paintLoop()
+		end)
+		local playB = button(cc, "Play", C.Accent, UDim2.new(0.5, -22, 0, 34), UDim2.new(0.5, 6, 1, -48))
+		playB.TextColor3 = C.BG
+		local closeC = button(cc, "Close", C.Panel2, UDim2.new(0.5, -22, 0, 34), UDim2.new(0, 16, 1, -48))
+		local function drawRecent()
+			for _, ch in ipairs(recentRow:GetChildren()) do
+				if ch:IsA("TextButton") then ch:Destroy() end
+			end
+			local n = math.min(#kit.saved.recent, 4)
+			for i = 1, n do
+				local id = kit.saved.recent[i]
+				local rb = button(recentRow, id, C.Panel2, UDim2.new(1 / 4, -5, 1, 0))
+				rb.LayoutOrder = i
+				rb.TextSize = 11
+				rb.TextTruncate = Enum.TextTruncate.AtEnd
+				rb.Activated:Connect(function() idBox.Text = id end)
+			end
+		end
+		local function submit()
+			local id = normId(idBox.Text)
+			if not id then notify("Give a numeric animation ID", "err") return end
+			local rec = kit.saved.recent
+			for i = #rec, 1, -1 do
+				if rec[i] == id then table.remove(rec, i) end
+			end
+			table.insert(rec, 1, id)
+			while #rec > 4 do table.remove(rec) end
+			Core.save("EmoteIDs", kit.saved)
+			cm.Visible = false
+			Core.playEmoteId(id, kit.saved.loop)
+		end
+		playB.Activated:Connect(submit)
+		idBox.FocusLost:Connect(function(enter) if enter then submit() end end)
+		closeC.Activated:Connect(function() cm.Visible = false end)
+		kit.openCustom = function()
+			drawRecent()
+			paintLoop()
+			cm.Visible = true
+		end
+	end
+
+	wheel.Activated:Connect(function() kit.hide() end)
+	trackConnection(UserInputService.InputBegan:Connect(function(input, processed)
+		if shuttingDown or not kit.shown then return end
+		if input.KeyCode == Enum.KeyCode.Escape then
+			kit.hide()
+			return
+		end
+		if processed then return end
+		local idx = kit.keys[input.KeyCode]
+		if idx then kit.pick(idx) end
+	end))
 	Core.openEmotes = function()
 		if opened and setOpen then setOpen() end
-		wheel.Visible = true
+		if kit.shown then kit.hide() else kit.show() end
 	end
 end
 
