@@ -27,7 +27,7 @@ do
 end
 local KEYBOARD_ONLY = {
 	ClickTP = true, PlayerCamLock = true, Sprint = true,
-	HoldZoom = true, DashKey = true, FreeMouse = true, BunnyHop = true,
+	HoldZoom = true, DashKey = true, FreeMouse = true, BunnyHop = true, GrabFling = true,
 }
 
 local Core = {
@@ -3061,7 +3061,7 @@ numberCmd("gravity", "gravity <0-400>", "Set workspace gravity (local)", "Gravit
 numberCmd("uiscale", "uiscale <60-120>", "Resize the panel (percent)", "UIScale", 60, 120, "UI scale")
 numberCmd("flyspeed", "flyspeed <10-300>", "Set your fly speed", "FlySpeed", 10, 300, "Fly speed")
 numberCmd("sprintspeed", "sprintspeed <16-250>", "Set your sprint speed", "SprintSpeed", 16, 250, "Sprint speed")
-numberCmd("spinspeed", "spinspeed <30-1440>", "Set spin speed (deg/sec)", "SpinSpeed", 30, 1440, "Spin speed")
+numberCmd("spinspeed", "spinspeed <30-10000>", "Set spin speed (deg/sec)", "SpinSpeed", 30, 10000, "Spin speed")
 numberCmd("hipheight", "hipheight <0-50>", "Set your HipHeight", "HipHeight", 0, 50, "HipHeight")
 numberCmd("time", "time <0-24>", "Set the time of day (local)", "TimeOfDay", 0, 24, "Time of day")
 numberCmd("zoom", "zoom <1-500>", "Set max camera zoom distance", "MaxZoom", 1, 500, "Max zoom")
@@ -5238,7 +5238,7 @@ do
 	sliderRow(rightCol, "Gravity", "Gravity", 0, 400, math.floor(DEFAULTS.Gravity), 1, function(v) workspace.Gravity = v end)
 	sliderRow(rightCol, "FlySpeed", "Fly Speed", 10, 300, FLY_SPEED, 1, function(v) FLY_SPEED = v end)
 	sliderRow(rightCol, "SprintSpeed", "Sprint Speed", 16, 250, 32, 1, function(v) S.SprintSpeed = v end)
-	sliderRow(rightCol, "SpinSpeed", "Spin Speed", 30, 1440, 360, 10, function(v) S.SpinSpeed = v end, "°/s")
+	sliderRow(rightCol, "SpinSpeed", "Spin Speed", 30, 10000, 360, 10, function(v) S.SpinSpeed = v end, "°/s")
 	sliderRow(rightCol, "HipHeight", "Hip Height", 0, 50, 2, 1, function(v)
 		local _, hum = parts()
 		if hum then hum.HipHeight = v end
@@ -5686,11 +5686,13 @@ do
 
 	do
 		for _, k in ipairs({
-			"FPSHud", "AutoWalk", "BunnyHop", "AlwaysDay", "CinemaBars", "ColorGrade", "NoParticles", "FirstPersonLock",
+			"FPSHud", "AutoWalk", "BunnyHop", "AlwaysDay", "CinemaBars", "ColorGrade", "NoParticles", "FirstPersonLock", "GrabFling", "TouchFling",
 		}) do
 			table.insert(S.Keys, k)
 		end
 		S.GradeSat, S.GradeCon = 0, 0
+		S.FlingPower = 300
+		S.TouchPower = 10000
 
 		local function nekoHud(name, anchor, pos, width)
 			local l = make("TextLabel", {
@@ -5856,6 +5858,65 @@ do
 			end)
 		end
 
+		local flingConn
+		local flingLive = {}
+		S.SetGrabFling = function(on)
+			if flingConn then flingConn:Disconnect() flingConn = nil end
+			for obj in pairs(flingLive) do
+				if obj.Parent then obj:Destroy() end
+				flingLive[obj] = nil
+			end
+			if not on then return end
+			flingConn = trackConnection(workspace.ChildAdded:Connect(function(model)
+				if shuttingDown or model.Name ~= "GrabParts" then return end
+				local grabPart = model:WaitForChild("GrabPart", 2)
+				local weld = grabPart and grabPart:WaitForChild("WeldConstraint", 2)
+				local target = weld and weld.Part1
+				if not target then return end
+				local vel = Instance.new("BodyVelocity")
+				vel.MaxForce = Vector3.zero
+				vel.Velocity = Vector3.zero
+				vel.Parent = target
+				flingLive[vel] = true
+				model:GetPropertyChangedSignal("Parent"):Connect(function()
+					if model.Parent then return end
+					if S.GrabFling and UserInputService:GetLastInputType() == Enum.UserInputType.MouseButton2 then
+						vel.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+						vel.Velocity = camera.CFrame.LookVector * (S.FlingPower or 300)
+						task.delay(1, function()
+							flingLive[vel] = nil
+							if vel.Parent then vel:Destroy() end
+						end)
+					else
+						flingLive[vel] = nil
+						vel:Destroy()
+					end
+				end)
+			end))
+		end
+
+		local touchToken = 0
+		S.SetTouchFling = function(on)
+			touchToken += 1
+			local mine = touchToken
+			if not on then return end
+			task.spawn(function()
+				while S.TouchFling and touchToken == mine and not shuttingDown do
+					RunService.Heartbeat:Wait()
+					local _, _, root = parts()
+					if root and root.Parent and S.TouchFling and touchToken == mine then
+						local vel = root.AssemblyLinearVelocity
+						local power = S.TouchPower or 10000
+						root.AssemblyLinearVelocity = vel * power + Vector3.new(0, power, 0)
+						RunService.RenderStepped:Wait()
+						if root.Parent then root.AssemblyLinearVelocity = vel end
+						RunService.Stepped:Wait()
+						if root.Parent then root.AssemblyLinearVelocity = vel + Vector3.new(0, 0.1, 0) end
+					end
+				end
+			end)
+		end
+
 		Core.fpKey = Enum.KeyCode.F4
 		do
 			local saved = Core.load("FPKey", {}).key
@@ -5901,6 +5962,10 @@ do
 		toggleRow(leftCol, "ColorGrade", "Color Grade", "Saturation and contrast", function(v) S.ColorGrade = v S.SetColorGrade(v) end)
 		toggleRow(leftCol, "NoParticles", "No Particles", "Turn off particles and smoke", function(v) S.NoParticles = v S.SetNoParticles(v) end)
 		toggleRow(leftCol, "FirstPersonLock", "First-person Lock", "Force first person + hotkey", function(v) S.FirstPersonLock = v S.SetFirstPersonLock(v) end)
+		toggleRow(leftCol, "GrabFling", "Grab Fling", "Grab a part, right-click to fling it", function(v) S.GrabFling = v S.SetGrabFling(v) end)
+		toggleRow(leftCol, "TouchFling", "Touch Fling", "Fling anyone you walk into", function(v) S.TouchFling = v S.SetTouchFling(v) end)
+		sliderRow(rightCol, "FlingPower", "Fling Power", 50, 1000, 300, 10, function(v) S.FlingPower = v end)
+		sliderRow(rightCol, "TouchPower", "Touch Fling Power", 1000, 100000, 10000, 1000, function(v) S.TouchPower = v end)
 		sliderRow(rightCol, "GradeSat", "Color saturation", -100, 100, 0, 5, function(v) S.GradeSat = v applyGrade() end, "%")
 		sliderRow(rightCol, "GradeCon", "Color contrast", -50, 50, 0, 5, function(v) S.GradeCon = v applyGrade() end, "%")
 
@@ -5912,6 +5977,10 @@ do
 		toggleCmd("ColorGrade", "grade", "Toggle the color grade")
 		toggleCmd("NoParticles", "noparticles", "Toggle particles, trails and smoke")
 		toggleCmd("FirstPersonLock", "fplock", "Toggle first-person lock")
+		toggleCmd("GrabFling", "fling", "Toggle grab fling (right-click to throw)")
+		numberCmd("flingpower", "flingpower <50-1000>", "Set how hard grab fling throws", "FlingPower", 50, 1000, "Fling power")
+		toggleCmd("TouchFling", "tfling", "Toggle touch fling (fling players you touch)")
+		numberCmd("tflingpower", "tflingpower <1000-100000>", "Set how hard touch fling hits", "TouchPower", 1000, 100000, "Touch fling power")
 		numberCmd("saturation", "saturation <-100-100>", "Set color grade saturation", "GradeSat", -100, 100, "Saturation")
 		numberCmd("contrast", "contrast <-50-50>", "Set color grade contrast", "GradeCon", -50, 50, "Contrast")
 		cmd("copyjob", "copyjob", "Copy this server's job ID", function() return Core.copyJob() end)
@@ -6205,7 +6274,7 @@ do
 	local info = make("Frame", { BackgroundColor3 = C.Panel, Position = UDim2.fromOffset(0, 96), Size = UDim2.new(1, -8, 0, 138) }, creditsPage)
 	round(info, 8)
 	stroke(info, C.Line, 1, 0.4)
-	local rows = { { "Version", "v3.3" }, { "Price", "Free" }, { "Source", "Open source" }, { "Platform", "Universal" } }
+	local rows = { { "Version", "v3.4" }, { "Price", "Free" }, { "Source", "Open source" }, { "Platform", "Universal" } }
 	for i, r in ipairs(rows) do
 		local y = 10 + (i - 1) * 28
 		if i % 2 == 1 then
@@ -6302,7 +6371,17 @@ logSink("♥ Neko Admin ready. Welcome, " .. player.DisplayName .. "!")
 do
 	Core.changelog = {
 		{
-			version = "v3.3", title = "Emote update", date = "2 Dec 2026", latest = true,
+			version = "v3.4", title = "Fling update", date = "2 Dec 2026", latest = true,
+			groups = {
+				{ "Tools", {
+					{ "Grab Fling", "Grab a part or a player, then right-click to throw it where your camera points. The Fling Power slider sets how hard, and there are fling and flingpower commands. Desktop only." },
+					{ "Touch Fling", "Fling anyone you walk into. The Touch Fling Power slider goes from 1000 to 100000, and there are tfling and tflingpower commands." },
+					{ "Faster Spin", "Spin Speed now goes up to 10000 degrees per second, up from 1440. The spinspeed command takes the same range." },
+				} },
+			},
+		},
+		{
+			version = "v3.3", title = "Emote update", date = "2 Dec 2026",
 			groups = {
 				{ "Emotes", {
 					{ "New icons", "Every emote wheel icon was redrawn: a cleaner hand for Wave and Point, a sparkle for Cheer, a proper face for Laugh, new dance poses and a music note." },
