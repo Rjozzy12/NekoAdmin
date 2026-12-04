@@ -12,6 +12,17 @@ local StatsService = game:GetService("Stats")
 local player = Players.LocalPlayer
 local camera = workspace.CurrentCamera
 
+local CoreGui = game:GetService("CoreGui")
+local guiRoot = CoreGui
+do
+	local ok = pcall(function()
+		local probe = Instance.new("Folder")
+		probe.Parent = CoreGui
+		probe:Destroy()
+	end)
+	if not ok then guiRoot = player:WaitForChild("PlayerGui") end
+end
+
 local MOBILE_MODE = "auto"
 local IS_MOBILE
 do
@@ -546,7 +557,7 @@ local gui = make("ScreenGui", {
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	IgnoreGuiInset = true,
 	DisplayOrder = 100,
-}, player:WaitForChild("PlayerGui"))
+}, guiRoot)
 if IS_MOBILE then
 	pcall(function() gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets end)
 end
@@ -584,10 +595,9 @@ local function makeDraggable(handle, target, padMin, padMax)
 			return
 		end
 		if uiLocked then return end
-		local playerGui = player:FindFirstChildOfClass("PlayerGui")
-		if playerGui then
-			for _, object in ipairs(playerGui:GetGuiObjectsAtPosition(input.Position.X, input.Position.Y)) do
-				if object:IsA("GuiButton") and object ~= handle and object.ZIndex >= handle.ZIndex then return end
+		do
+			for _, object in ipairs(guiRoot:GetGuiObjectsAtPosition(input.Position.X, input.Position.Y)) do
+				if object:IsDescendantOf(gui) and object:IsA("GuiButton") and object ~= handle and object.ZIndex >= handle.ZIndex then return end
 			end
 		end
 		activeDrag = {
@@ -1473,9 +1483,8 @@ S.SetMinimap = function(enabled)
 		local barPosition, barSize = titleBar.AbsolutePosition, titleBar.AbsoluteSize
 		if pointer.X < barPosition.X or pointer.X > barPosition.X + barSize.X
 			or pointer.Y < barPosition.Y or pointer.Y > barPosition.Y + barSize.Y then return end
-		local playerGui = player:FindFirstChildOfClass("PlayerGui")
-		if playerGui then
-			for _, object in ipairs(playerGui:GetGuiObjectsAtPosition(pointer.X, pointer.Y)) do
+		do
+			for _, object in ipairs(guiRoot:GetGuiObjectsAtPosition(pointer.X, pointer.Y)) do
 				if object:IsA("GuiButton") and object:IsDescendantOf(titleBar) then return end
 			end
 		end
@@ -2220,9 +2229,8 @@ do
 		if shuttingDown then return end
 		if S.PlayerCamLock and input.UserInputType == Enum.UserInputType.MouseButton2 then
 			if UserInputService:GetFocusedTextBox() then return end
-			local playerGui = player:FindFirstChildOfClass("PlayerGui")
-			if playerGui then
-				for _, object in ipairs(playerGui:GetGuiObjectsAtPosition(input.Position.X, input.Position.Y)) do
+			do
+				for _, object in ipairs(guiRoot:GetGuiObjectsAtPosition(input.Position.X, input.Position.Y)) do
 					if object:IsDescendantOf(gui) then return end
 				end
 			end
@@ -2269,10 +2277,9 @@ do
 			setOpen()
 		elseif S.ClickTP and input.UserInputType == Enum.UserInputType.MouseButton1
 			and UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
-			local pg = player:FindFirstChildOfClass("PlayerGui")
 			local overAdminUI = false
-			if pg then
-				for _, object in ipairs(pg:GetGuiObjectsAtPosition(input.Position.X, input.Position.Y)) do
+			do
+				for _, object in ipairs(guiRoot:GetGuiObjectsAtPosition(input.Position.X, input.Position.Y)) do
 					if object:IsDescendantOf(gui) then overAdminUI = true break end
 				end
 			end
@@ -5989,6 +5996,245 @@ do
 		alias("fh", "fpshud"); alias("aw", "autowalk")
 	end
 
+	do
+		for _, k in ipairs({ "AutoEquip", "WaterWalk", "SpeedBlur", "FaceMouse", "OrbitCam", "ClickDelete", "Odometer", "MouseSens" }) do
+			table.insert(S.Keys, k)
+		end
+		S.BlurAmount = 12
+		S.OrbitSpeed = 30
+		S.SensVal = 100
+
+		local equipName
+		local equipConns = {}
+		S.SetAutoEquip = function(on)
+			for _, c in ipairs(equipConns) do c:Disconnect() end
+			table.clear(equipConns)
+			if not on then return end
+			local function watch(char)
+				table.insert(equipConns, char.ChildAdded:Connect(function(ch)
+					if ch:IsA("Tool") then equipName = ch.Name end
+				end))
+				table.insert(equipConns, char.ChildRemoved:Connect(function(ch)
+					if ch:IsA("Tool") and ch.Parent == player:FindFirstChildOfClass("Backpack") then equipName = nil end
+				end))
+			end
+			if player.Character then watch(player.Character) end
+			table.insert(equipConns, player.CharacterAdded:Connect(function(char)
+				watch(char)
+				local name = equipName
+				if not name then return end
+				local bp = player:WaitForChild("Backpack", 5)
+				local tool = bp and bp:WaitForChild(name, 5)
+				local hum = char:WaitForChild("Humanoid", 5)
+				if tool and hum and S.AutoEquip then hum:EquipTool(tool) end
+			end))
+		end
+
+		local padPart, padConn
+		S.SetWaterWalk = function(on)
+			if padConn then padConn:Disconnect() padConn = nil end
+			if padPart then padPart:Destroy() padPart = nil end
+			if not on then return end
+			local pad = make("Part", {
+				Name = "NekoPad", Anchored = true, CanCollide = false, Transparency = 1,
+				CanQuery = false, CanTouch = false, Size = Vector3.new(10, 1, 10),
+			}, workspace)
+			padPart = pad
+			local rp = RaycastParams.new()
+			rp.IgnoreWater = false
+			padConn = RunService.Heartbeat:Connect(function()
+				local char, _, root = parts()
+				if not root then return end
+				rp.FilterDescendantsInstances = { char }
+				local hit = workspace:Raycast(root.Position, Vector3.new(0, -14, 0), rp)
+				if hit and hit.Material == Enum.Material.Water then
+					pad.CanCollide = true
+					pad.Position = Vector3.new(root.Position.X, hit.Position.Y - 0.5, root.Position.Z)
+				else
+					pad.CanCollide = false
+				end
+			end)
+		end
+
+		local blurFx, blurConn
+		S.SetSpeedBlur = function(on)
+			if blurConn then blurConn:Disconnect() blurConn = nil end
+			if blurFx then blurFx:Destroy() blurFx = nil end
+			if not on then return end
+			local fx = make("BlurEffect", { Name = "NekoSpeedBlur", Size = 0 }, Lighting)
+			blurFx = fx
+			local last
+			blurConn = RunService.RenderStepped:Connect(function(dt)
+				local _, _, root = parts()
+				local v = 0
+				if root then
+					local p = root.Position
+					if last and dt > 0 then
+						local d = (p - last).Magnitude
+						if d < 80 then v = d / dt end
+					end
+					last = p
+					v = math.max(v, root.AssemblyLinearVelocity.Magnitude)
+				else
+					last = nil
+				end
+				local want = math.clamp((v - 20) / 60, 0, 1) * S.BlurAmount
+				fx.Size += (want - fx.Size) * math.min(1, dt * 10)
+			end)
+		end
+
+		local faceConn
+		S.SetFaceMouse = function(on)
+			if faceConn then faceConn:Disconnect() faceConn = nil end
+			local _, hum = parts()
+			if hum then hum.AutoRotate = not on end
+			if not on then return end
+			local mouse = player:GetMouse()
+			faceConn = RunService.RenderStepped:Connect(function()
+				if S.Freecam then return end
+				local _, h, root = parts()
+				if not root or not h or h.Health <= 0 or h.Sit then return end
+				if h.AutoRotate then h.AutoRotate = false end
+				local hit = mouse.Hit
+				if not hit then return end
+				local p = hit.Position
+				local from = root.Position
+				if (Vector3.new(p.X, 0, p.Z) - Vector3.new(from.X, 0, from.Z)).Magnitude < 0.5 then return end
+				root.CFrame = CFrame.lookAt(from, Vector3.new(p.X, from.Y, p.Z))
+			end)
+		end
+
+		local orbitConn, orbitType
+		S.SetOrbitCam = function(on)
+			if orbitConn then orbitConn:Disconnect() orbitConn = nil end
+			if not on then
+				if orbitType and not S.Freecam then camera.CameraType = orbitType end
+				orbitType = nil
+				return
+			end
+			orbitType = orbitType or camera.CameraType
+			local ang = 0
+			orbitConn = RunService.RenderStepped:Connect(function(dt)
+				if S.Freecam then return end
+				local _, _, root = parts()
+				if not root then return end
+				camera.CameraType = Enum.CameraType.Scriptable
+				ang += math.rad(S.OrbitSpeed) * dt
+				local focus = root.Position + Vector3.new(0, 2, 0)
+				camera.CFrame = CFrame.lookAt(focus + Vector3.new(math.sin(ang), 0.25, math.cos(ang)) * 14, focus)
+			end)
+		end
+
+		local delStack = {}
+		local delConn
+		local function undelete(all)
+			local n = 0
+			repeat
+				local e = table.remove(delStack)
+				if not e then break end
+				n += 1
+				pcall(function() e.part.Parent = e.parent end)
+			until not all
+			return n > 0
+		end
+		S.SetClickDelete = function(on)
+			if delConn then delConn:Disconnect() delConn = nil end
+			if not on then
+				undelete(true)
+				return
+			end
+			local mouse = player:GetMouse()
+			delConn = UserInputService.InputBegan:Connect(function(input, processed)
+				if processed or input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+				if not UserInputService:IsKeyDown(Enum.KeyCode.LeftAlt) then return end
+				local t = mouse.Target
+				if not t or t:IsDescendantOf(gui) then return end
+				local m = t:FindFirstAncestorOfClass("Model")
+				if m and m:FindFirstChildOfClass("Humanoid") then return end
+				if #delStack >= 200 then table.remove(delStack, 1) end
+				table.insert(delStack, { part = t, parent = t.Parent })
+				t.Parent = nil
+			end)
+		end
+
+		local odoLabel, odoConn
+		S.SetOdometer = function(on)
+			if odoConn then odoConn:Disconnect() odoConn = nil end
+			if odoLabel then odoLabel:Destroy() odoLabel = nil end
+			if not on then return end
+			local l = make("TextLabel", {
+				Name = "NekoOdo", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 100),
+				Size = UDim2.fromOffset(170, 28), BackgroundColor3 = C.Panel, BackgroundTransparency = 0.12,
+				TextColor3 = C.Text, Font = Enum.Font.Code, TextSize = 13, BorderSizePixel = 0,
+				Text = "0 studs walked",
+			}, gui)
+			round(l, 6)
+			stroke(l, C.Line, 1, 0.25)
+			odoLabel = l
+			local total, last = 0, nil
+			odoConn = RunService.Heartbeat:Connect(function()
+				local _, _, root = parts()
+				if not root then return end
+				local p = root.Position
+				if last then
+					local d = (p - last).Magnitude
+					if d < 50 then total += d end
+				end
+				last = p
+				l.Text = ("%d studs walked"):format(total)
+			end)
+		end
+
+		local sensBase
+		local function applySens()
+			if S.MouseSens then
+				sensBase = sensBase or UserInputService.MouseDeltaSensitivity
+				UserInputService.MouseDeltaSensitivity = S.SensVal / 100
+			elseif sensBase then
+				UserInputService.MouseDeltaSensitivity = sensBase
+				sensBase = nil
+			end
+		end
+		S.SetMouseSens = function() applySens() end
+
+		toggleRow(leftCol, "AutoEquip", "Auto Equip", "Re-equip your tool after respawning", function(v) S.AutoEquip = v S.SetAutoEquip(v) end)
+		toggleRow(leftCol, "WaterWalk", "Water Walk", "Walk on top of water", function(v) S.WaterWalk = v S.SetWaterWalk(v) end)
+		toggleRow(leftCol, "SpeedBlur", "Speed Blur", "Screen blur when moving fast", function(v) S.SpeedBlur = v S.SetSpeedBlur(v) end)
+		toggleRow(leftCol, "FaceMouse", "Face Mouse", "Character turns toward your cursor", function(v) S.FaceMouse = v S.SetFaceMouse(v) end)
+		toggleRow(leftCol, "OrbitCam", "Orbit Camera", "Camera circles around you", function(v) S.OrbitCam = v S.SetOrbitCam(v) end)
+		toggleRow(leftCol, "ClickDelete", "Click Delete", "Alt+click hides a part, off restores", function(v) S.ClickDelete = v S.SetClickDelete(v) end)
+		toggleRow(leftCol, "Odometer", "Distance HUD", "Studs walked this session", function(v) S.Odometer = v S.SetOdometer(v) end)
+		toggleRow(leftCol, "MouseSens", "Mouse Sensitivity", "Use the sensitivity slider", function(v) S.MouseSens = v S.SetMouseSens(v) end)
+		sliderRow(rightCol, "BlurAmount", "Speed blur power", 2, 30, 12, 1, function(v) S.BlurAmount = v end)
+		sliderRow(rightCol, "OrbitSpeed", "Orbit speed", 5, 120, 30, 5, function(v) S.OrbitSpeed = v end)
+		sliderRow(rightCol, "SensVal", "Sensitivity", 10, 300, 100, 5, function(v) S.SensVal = v applySens() end, "%")
+
+		toggleCmd("AutoEquip", "autoequip", "Toggle re-equipping your tool after respawn")
+		toggleCmd("WaterWalk", "waterwalk", "Toggle walking on water")
+		toggleCmd("SpeedBlur", "speedblur", "Toggle blur at high speed")
+		toggleCmd("FaceMouse", "facemouse", "Toggle facing your cursor")
+		toggleCmd("OrbitCam", "orbit", "Toggle the orbit camera")
+		toggleCmd("ClickDelete", "clickdelete", "Toggle Alt+click part hiding")
+		toggleCmd("Odometer", "odo", "Toggle the distance HUD")
+		toggleCmd("MouseSens", "mousesens", "Toggle custom mouse sensitivity")
+		numberCmd("blurpower", "blurpower <2-30>", "Set speed blur strength", "BlurAmount", 2, 30, "Blur power")
+		numberCmd("orbitspeed", "orbitspeed <5-120>", "Set orbit camera speed", "OrbitSpeed", 5, 120, "Orbit speed")
+		numberCmd("sens", "sens <10-300>", "Set mouse sensitivity percent", "SensVal", 10, 300, "Sensitivity")
+		cmd("undelete", "undelete", "Restore the last part hidden with click delete", function()
+			if not undelete(false) then return false, "Nothing to restore" end
+			return true, "Part restored"
+		end)
+		cmd("undeleteall", "undeleteall", "Restore every part hidden with click delete", function()
+			if not undelete(true) then return false, "Nothing to restore" end
+			return true, "All parts restored"
+		end)
+		cmd("uptime", "uptime", "Show how long this server has been running", function()
+			local t = math.floor(workspace.DistributedGameTime)
+			return true, ("Server uptime: %dh %dm %ds"):format(t // 3600, t % 3600 // 60, t % 60)
+		end)
+		alias("ww", "waterwalk"); alias("orb", "orbit"); alias("cd", "clickdelete")
+	end
+
 	S.CrossCfg = { gap = 4, len = 8, thick = 2, color = Color3.new(1, 1, 1) }
 	local function redrawCross() if S.Crosshair then S.SetCrosshair(true) end end
 	sliderRow(rightCol, "CrossLen", "Crosshair size", 3, 30, 8, 1, function(v) S.CrossCfg.len = v redrawCross() end)
@@ -6371,7 +6617,33 @@ logSink("♥ Neko Admin ready. Welcome, " .. player.DisplayName .. "!")
 do
 	Core.changelog = {
 		{
-			version = "v3.4", title = "Fling update", date = "2 Dec 2026", latest = true,
+			version = "v3.5", title = "More tools", date = "4 Dec 2026", latest = true,
+			groups = {
+				{ "Tools", {
+					{ "Auto Equip", "Re-equips the tool you were holding after you respawn. Toggle with autoequip." },
+					{ "Water Walk", "Walk on top of water. Toggle with the waterwalk command." },
+					{ "Speed Blur", "Blurs the screen when you move faster than about 20 studs a second, like flying, sprinting or dashing. Set the strength with the blurpower command or the slider." },
+					{ "Face Mouse", "Your character turns toward your cursor. Toggle with facemouse." },
+					{ "Orbit Camera", "The camera circles around you. The orbit and orbitspeed commands control it." },
+					{ "Click Delete", "Alt+click hides a part for you only. Turning it off restores everything, and undelete and undeleteall bring parts back." },
+					{ "Distance HUD", "Counts the studs you have walked this session. Toggle with odo." },
+					{ "Mouse Sensitivity", "Set your mouse sensitivity from 10 to 300 percent with the slider or the sens command." },
+					{ "Uptime", "The uptime command shows how long this server has been running." },
+				} },
+				{ "Shaders", {
+					{ "Shaders tab", "A new Shaders tab under Extras makes the game look better with bloom, sun rays, depth blur, color grading, haze, soft focus and a vignette. All of it is just for you." },
+					{ "21 presets", "Cinematic, Teal Grade, Vibrant, Dreamy, Golden Hour, Sunset, Neon Nights, Cyberpunk, Vaporwave, Noir, Vintage Film, Realistic, Crisp HD, Tilt Shift, Horror, Frost, Tropical, Anime, Sakura and Matrix. Reset turns everything off. The shader command applies one by name." },
+					{ "Effect strength", "One slider from 0 to 150 percent that fades any preset down or pushes it harder." },
+					{ "More sliders", "Tint color and strength, glow reach, soft focus, near blur, fog density and ambient light, on top of saturation, contrast, brightness, warmth, bloom, sun rays, exposure, far blur, focus distance, haze, sky glow, vignette, reflections and soft shadows. The shaders command toggles it all." },
+				} },
+				{ "GUI", {
+					{ "CoreGui", "The whole GUI now loads in CoreGui instead of PlayerGui, so game scripts can no longer see or clear it. If CoreGui can't be used it falls back to PlayerGui." },
+					{ "Click checks", "Dragging, camera lock, click teleport and the map now detect the admin GUI correctly after the move to CoreGui." },
+				} },
+			},
+		},
+		{
+			version = "v3.4", title = "Fling update", date = "2 Dec 2026",
 			groups = {
 				{ "Tools", {
 					{ "Grab Fling", "Grab a part or a player, then right-click to throw it where your camera points. The Fling Power slider sets how hard, and there are fling and flingpower commands. Desktop only." },
@@ -7205,7 +7477,7 @@ end
 local pages = {}
 Core.TAB_ICONS = true
 Core.ICON_OF = {
-	Home = "home", User = "user", Players = "players", Nest = "paw", Tools = "sliders", Camera = "drop", Quick = "grid", Inspect = "prompt", Chat = "chat", Utils = "sliders", Seen = "players", Favorites = "star", Places = "pin",
+	Home = "home", User = "user", Players = "players", Nest = "paw", Tools = "sliders", Camera = "drop", Quick = "grid", Shaders = "drop", Inspect = "prompt", Chat = "chat", Utils = "sliders", Seen = "players", Favorites = "star", Places = "pin",
 	Macros = "forward", Commands = "prompt", Plugins = "grid", Templates = "page", Server = "server",
 	Log = "list", ["What's added?"] = "plus", Themes = "drop", Settings = "gear", Discord = "chat", Credits = "heart",
 }
@@ -7643,7 +7915,7 @@ Core.GROUPS = {
 	{ "Main", { "Home", "User", "Players", "Nest" } },
 	{ "Tools", { "Tools", "Favorites", "Places", "Macros", "Commands" } },
 	{ "Plugins", { "Plugins", "Templates" } },
-	{ "Extras", { "Camera", "Quick" } },
+	{ "Extras", { "Camera", "Quick", "Shaders" } },
 	{ "Dev", { "Inspect", "Utils" } },
 	{ "Social", { "Chat", "Seen" } },
 	{ "System", { "Server", "Log" } },
@@ -11358,6 +11630,365 @@ Core.extrasBuild = function(kind)
 end
 Core.camPage = Core.extrasBuild("Camera")
 Core.quickPage = Core.extrasBuild("Quick")
+Core.shaderBuild = function()
+	local page = pageFrame()
+	local scroll = scroller(page)
+	local zero = {
+		Bloom = 0, BloomSize = 40, Thr = 60, Rays = 0, Dof = 0, Near = 0, Focus = 80,
+		Sat = 0, Con = 0, Bri = 0, Warm = 0, TintHue = 0, TintAmt = 0, Exp = 0,
+		Spec = 0, Soft = 0, Haze = 0, Dens = 30, Glow = 0, Vig = 0, Blur = 0, Amb = 0,
+	}
+	local order = {
+		"Bloom", "BloomSize", "Thr", "Rays", "Dof", "Near", "Focus", "Sat", "Con", "Bri", "Warm",
+		"TintHue", "TintAmt", "Exp", "Spec", "Soft", "Haze", "Dens", "Glow", "Vig", "Blur", "Amb",
+	}
+	local sh = { Mix = 100 }
+	for k, v in pairs(zero) do sh[k] = v end
+	local keep = { TintHue = true, Focus = true }
+	local fx, vig = {}, {}
+	local back, curName, cur, loading
+
+	S.Shaders = false
+	table.insert(S.Keys, "Shaders")
+
+	local function heading(str)
+		return text(scroll, str, 11, C.Sub, Core.F.Bold, { Size = UDim2.new(1, -8, 0, 20) })
+	end
+
+	local function e(k)
+		if keep[k] then return sh[k] end
+		return zero[k] + (sh[k] - zero[k]) * sh.Mix / 100
+	end
+
+	local function effect(class, name)
+		local f = fx[name]
+		if f and f.Parent then return f end
+		f = make(class, { Name = "Neko" .. name }, Lighting)
+		fx[name] = f
+		return f
+	end
+
+	local function drop(name)
+		if fx[name] then fx[name]:Destroy() fx[name] = nil end
+	end
+
+	local function clearVig()
+		for _, f in ipairs(vig) do f:Destroy() end
+		table.clear(vig)
+	end
+
+	local function restore()
+		for k in pairs(fx) do drop(k) end
+		clearVig()
+		if back then
+			pcall(function()
+				Lighting.ExposureCompensation = back.exp
+				Lighting.EnvironmentSpecularScale = back.spec
+				Lighting.ShadowSoftness = back.soft
+				Lighting.Ambient = back.amb
+				Lighting.OutdoorAmbient = back.oamb
+			end)
+			if back.atm and back.atm.Parent then
+				pcall(function()
+					back.atm.Haze = back.haze
+					back.atm.Glare = back.glare
+					back.atm.Density = back.dens
+					back.atm.Color = back.col
+				end)
+			end
+			back = nil
+		end
+	end
+
+	local function paint()
+		if cur then cur.Text = "Active: " .. (S.Shaders and (curName or "Custom") or "Off") end
+	end
+
+	local function apply()
+		if not S.Shaders or shuttingDown then return end
+		if not back then
+			back = { exp = 0, spec = 0, soft = 0, amb = Lighting.Ambient, oamb = Lighting.OutdoorAmbient }
+			pcall(function()
+				back.exp = Lighting.ExposureCompensation
+				back.spec = Lighting.EnvironmentSpecularScale
+				back.soft = Lighting.ShadowSoftness
+			end)
+		end
+
+		local white = Color3.new(1, 1, 1)
+		local w = math.clamp(e("Warm"), -100, 100) / 100 * 0.6
+		local tint
+		if w >= 0 then
+			tint = white:Lerp(Color3.fromRGB(255, 214, 170), w)
+		else
+			tint = white:Lerp(Color3.fromRGB(170, 205, 255), -w)
+		end
+		local ta = math.clamp(e("TintAmt"), 0, 100)
+		local hue = Color3.fromHSV(sh.TintHue % 360 / 360, 0.75, 1)
+		if ta > 0 then tint = tint:Lerp(hue, ta / 100 * 0.7) end
+
+		local cc = effect("ColorCorrectionEffect", "Grade")
+		cc.Saturation = math.clamp(e("Sat") / 100, -1, 1)
+		cc.Contrast = math.clamp(e("Con") / 100, -1, 1)
+		cc.Brightness = math.clamp(e("Bri") / 200, -1, 1)
+		cc.TintColor = tint
+
+		local bl = e("Blur")
+		if bl > 0 then
+			effect("BlurEffect", "Soft").Size = math.clamp(bl / 100 * 14, 0, 24)
+		else
+			drop("Soft")
+		end
+
+		local bo = e("Bloom")
+		if bo > 0 then
+			local b = effect("BloomEffect", "Bloom")
+			b.Intensity = math.clamp(bo / 100 * 1.5, 0, 3)
+			b.Size = math.clamp(e("BloomSize") * 0.56, 0, 56)
+			b.Threshold = math.clamp(2 - e("Thr") / 100 * 2, 0, 4)
+		else
+			drop("Bloom")
+		end
+
+		local ry = e("Rays")
+		if ry > 0 then
+			local r = effect("SunRaysEffect", "Rays")
+			r.Intensity = math.clamp(ry / 100 * 0.6, 0, 1)
+			r.Spread = 0.8
+		else
+			drop("Rays")
+		end
+
+		local far, near = e("Dof"), e("Near")
+		if far > 0 or near > 0 then
+			local d = effect("DepthOfFieldEffect", "Dof")
+			d.FarIntensity = math.clamp(far / 100 * 0.7, 0, 1)
+			d.NearIntensity = math.clamp(near / 100 * 0.8, 0, 1)
+			d.FocusDistance = math.clamp(sh.Focus, 0, 500)
+			d.InFocusRadius = math.max(10, sh.Focus * 0.5)
+		else
+			drop("Dof")
+		end
+
+		pcall(function()
+			Lighting.ExposureCompensation = math.clamp(back.exp + e("Exp") / 10, -5, 5)
+			local sp, so = e("Spec"), e("Soft")
+			Lighting.EnvironmentSpecularScale = sp > 0 and math.clamp(sp / 100, 0, 1) or back.spec
+			Lighting.ShadowSoftness = so > 0 and math.clamp(so / 100, 0, 1) or back.soft
+			local am = e("Amb")
+			if am > 0 then
+				local k = math.clamp(am / 100 * 0.35, 0, 1)
+				Lighting.Ambient = back.amb:Lerp(tint, k)
+				Lighting.OutdoorAmbient = back.oamb:Lerp(tint, k)
+			else
+				Lighting.Ambient = back.amb
+				Lighting.OutdoorAmbient = back.oamb
+			end
+		end)
+
+		if e("Haze") > 0 or e("Glow") > 0 then
+			local atm = Lighting:FindFirstChildOfClass("Atmosphere")
+			local own = false
+			if not atm then
+				atm = effect("Atmosphere", "Atm")
+				own = true
+			elseif atm.Name == "NekoAtm" then
+				own = true
+			elseif not back.atm then
+				back.atm, back.haze, back.glare, back.dens, back.col = atm, atm.Haze, atm.Glare, atm.Density, atm.Color
+			end
+			atm.Haze = math.clamp(e("Haze") / 10, 0, 10)
+			atm.Glare = math.clamp(e("Glow") / 10, 0, 10)
+			if own then
+				atm.Offset = 0.25
+				atm.Density = math.clamp(e("Dens") / 100 * 0.6, 0, 1)
+				atm.Color = Color3.fromRGB(205, 215, 230):Lerp(hue, ta / 100 * 0.6)
+			else
+				if sh.Dens ~= zero.Dens then
+					atm.Density = math.clamp(e("Dens") / 100 * 0.6, 0, 1)
+				else
+					atm.Density = back.dens
+				end
+				atm.Color = ta > 0 and back.col:Lerp(hue, ta / 100 * 0.6) or back.col
+			end
+		else
+			drop("Atm")
+			if back.atm and back.atm.Parent then
+				pcall(function()
+					back.atm.Haze = back.haze
+					back.atm.Glare = back.glare
+					back.atm.Density = back.dens
+					back.atm.Color = back.col
+				end)
+			end
+			back.atm = nil
+		end
+
+		local vg = e("Vig")
+		if vg > 0 then
+			if #vig == 0 then
+				local specs = {
+					{ Vector2.new(0, 0), UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0.22, 0), 90 },
+					{ Vector2.new(0, 1), UDim2.new(0, 0, 1, 0), UDim2.new(1, 0, 0.22, 0), 270 },
+					{ Vector2.new(0, 0), UDim2.new(0, 0, 0, 0), UDim2.new(0.16, 0, 1, 0), 0 },
+					{ Vector2.new(1, 0), UDim2.new(1, 0, 0, 0), UDim2.new(0.16, 0, 1, 0), 180 },
+				}
+				for _, d in ipairs(specs) do
+					local f = make("Frame", {
+						Name = "NekoVig", BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0,
+						AnchorPoint = d[1], Position = d[2], Size = d[3], ZIndex = 0, Active = false,
+					}, gui)
+					f:SetAttribute("NoRecolor", true)
+					make("UIGradient", { Rotation = d[4] }, f)
+					table.insert(vig, f)
+				end
+			end
+			local t = 1 - math.clamp(vg, 0, 100) / 100 * 0.9
+			for _, f in ipairs(vig) do
+				f:FindFirstChildOfClass("UIGradient").Transparency = NumberSequence.new(t, 1)
+			end
+		else
+			clearVig()
+		end
+	end
+
+	S.SetShaders = function(on)
+		if on then apply() else restore() end
+		paint()
+	end
+
+	local presets = {
+		{ "Cinematic", { Bloom = 25, BloomSize = 45, Thr = 55, Rays = 15, Dof = 20, Focus = 120, Sat = 5, Con = 30, Bri = -5, Warm = 15, Soft = 40, Haze = 15, Glow = 20, Vig = 50 } },
+		{ "Teal Grade", { Bloom = 20, Thr = 55, Sat = 15, Con = 30, Bri = -5, Warm = 10, TintHue = 185, TintAmt = 35, Haze = 10, Glow = 10, Vig = 40, Soft = 35 } },
+		{ "Vibrant", { Bloom = 30, Thr = 60, Rays = 20, Sat = 45, Con = 20, Bri = 5, Warm = 10, Spec = 50, Soft = 30, Glow = 20, Vig = 15 } },
+		{ "Dreamy", { Bloom = 70, BloomSize = 70, Thr = 78, Rays = 40, Dof = 30, Focus = 90, Sat = 20, Con = -5, Bri = 10, Warm = 25, Exp = 3, Haze = 35, Dens = 35, Glow = 60, Vig = 25, Blur = 15, Amb = 20 } },
+		{ "Golden Hour", { Bloom = 45, BloomSize = 55, Thr = 65, Rays = 55, Sat = 25, Con = 20, Warm = 80, TintHue = 35, TintAmt = 20, Exp = 1, Soft = 60, Haze = 25, Glow = 55, Vig = 30, Amb = 15 } },
+		{ "Sunset", { Bloom = 40, BloomSize = 50, Thr = 62, Rays = 45, Sat = 30, Con = 20, Warm = 70, TintHue = 330, TintAmt = 20, Haze = 30, Glow = 50, Vig = 30 } },
+		{ "Neon Nights", { Bloom = 85, BloomSize = 60, Thr = 85, Sat = 55, Con = 40, Bri = -10, Warm = -55, TintHue = 280, TintAmt = 25, Exp = -5, Spec = 60, Haze = 20, Glow = 40, Vig = 40 } },
+		{ "Cyberpunk", { Bloom = 75, BloomSize = 55, Thr = 80, Dof = 15, Focus = 100, Sat = 60, Con = 45, Bri = -10, TintHue = 300, TintAmt = 35, Exp = -6, Spec = 70, Haze = 30, Dens = 40, Glow = 45, Vig = 45 } },
+		{ "Vaporwave", { Bloom = 65, BloomSize = 55, Thr = 75, Sat = 50, Con = 15, Bri = 5, TintHue = 310, TintAmt = 40, Haze = 25, Glow = 50, Vig = 20, Blur = 8 } },
+		{ "Noir", { Bloom = 15, Thr = 35, Sat = -100, Con = 55, Bri = -8, Soft = 30, Haze = 10, Vig = 65 } },
+		{ "Vintage Film", { Bloom = 25, Thr = 55, Sat = -25, Con = 15, Bri = 5, Warm = 40, TintHue = 40, TintAmt = 15, Haze = 15, Vig = 45, Blur = 6 } },
+		{ "Realistic", { Bloom = 15, Thr = 55, Rays = 10, Dof = 10, Focus = 150, Sat = 10, Con = 15, Warm = 5, Spec = 70, Soft = 50, Haze = 10, Glow = 10, Vig = 20 } },
+		{ "Crisp HD", { Bloom = 10, Thr = 40, Sat = 20, Con = 35, Spec = 60, Soft = 25, Vig = 10 } },
+		{ "Tilt Shift", { Bloom = 15, Thr = 55, Dof = 60, Near = 60, Focus = 60, Sat = 30, Con = 20, Vig = 15 } },
+		{ "Horror", { Bloom = 10, Thr = 40, Sat = -60, Con = 35, Bri = -20, Warm = -30, TintHue = 120, TintAmt = 15, Exp = -10, Haze = 45, Dens = 55, Glow = 5, Vig = 75 } },
+		{ "Frost", { Bloom = 45, Thr = 70, Rays = 20, Sat = -15, Con = 10, Bri = 10, Warm = -70, Exp = 2, Haze = 30, Glow = 40, Vig = 20 } },
+		{ "Tropical", { Bloom = 35, Thr = 62, Rays = 35, Sat = 55, Con = 20, Bri = 8, Warm = 20, TintHue = 170, TintAmt = 15, Spec = 60, Soft = 40, Haze = 15, Glow = 30, Vig = 15 } },
+		{ "Anime", { Bloom = 45, BloomSize = 50, Thr = 70, Rays = 25, Sat = 50, Con = 30, Bri = 8, Warm = 10, Soft = 20, Vig = 10, Amb = 20 } },
+		{ "Sakura", { Bloom = 55, BloomSize = 60, Thr = 72, Dof = 20, Sat = 20, Bri = 10, TintHue = 340, TintAmt = 25, Exp = 2, Haze = 25, Glow = 40, Vig = 25, Blur = 8, Amb = 25 } },
+		{ "Matrix", { Bloom = 40, Thr = 70, Sat = 20, Con = 40, Bri = -10, TintHue = 125, TintAmt = 55, Exp = -4, Haze = 15, Vig = 50 } },
+		{ "Reset", {} },
+	}
+
+	local function compact(str)
+		return (str:lower():gsub("%s", ""))
+	end
+
+	local function usePreset(name)
+		local q = compact(name)
+		local pick
+		for _, p in ipairs(presets) do
+			if compact(p[1]) == q then pick = p break end
+		end
+		if not pick then
+			for _, p in ipairs(presets) do
+				if compact(p[1]):find(q, 1, true) == 1 then pick = p break end
+			end
+		end
+		if not pick then return nil end
+		local off = pick[1] == "Reset"
+		loading = true
+		toggles.Shaders(not off)
+		for _, k in ipairs(order) do
+			local v = pick[2][k]
+			if v == nil then v = zero[k] end
+			sliderSet["Sh" .. k](v)
+		end
+		if off then sliderSet.ShMix(100) end
+		loading = false
+		curName = off and nil or pick[1]
+		paint()
+		return pick[1]
+	end
+
+	toggleRow(scroll, "Shaders", "Shaders", "Turns every effect below on or off", function(v)
+		S.Shaders = v
+		S.SetShaders(v)
+	end)
+
+	heading("PRESETS")
+	cur = text(scroll, "Active: Off", 12, C.Accent, Core.F.Bold, { Size = UDim2.new(1, -8, 0, 18) })
+	local rows = math.ceil(#presets / 3)
+	local g = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -8, 0, rows * 38 - 4) }, scroll)
+	make("UIGridLayout", {
+		CellSize = UDim2.new(1 / 3, -6, 0, 34), CellPadding = UDim2.fromOffset(6, 4),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, g)
+	for _, p in ipairs(presets) do
+		local b = button(g, p[1], p[1] == "Reset" and C.Danger or C.Panel2, UDim2.new(), nil)
+		b.Activated:Connect(function()
+			local n = usePreset(p[1])
+			if n then notify(n == "Reset" and "Shaders off" or n .. " shader on", "ok") end
+		end)
+	end
+
+	local function sl(key, label, lo, hi, def, step, suffix)
+		sliderRow(scroll, "Sh" .. key, label, lo, hi, def, step, function(v)
+			sh[key] = v
+			if key ~= "Mix" and not loading then curName = nil end
+			apply()
+			paint()
+		end, suffix)
+	end
+
+	heading("STRENGTH")
+	sl("Mix", "Effect strength", 0, 150, 100, 5, "%")
+
+	heading("COLOR")
+	sl("Sat", "Saturation", -100, 100, 0, 5, "%")
+	sl("Con", "Contrast", -50, 100, 0, 5, "%")
+	sl("Bri", "Brightness", -50, 50, 0, 5, "%")
+	sl("Warm", "Warmth", -100, 100, 0, 5, "%")
+	sl("TintHue", "Tint color", 0, 360, 0, 5)
+	sl("TintAmt", "Tint strength", 0, 100, 0, 5, "%")
+
+	heading("GLOW AND LIGHT")
+	sl("Bloom", "Bloom glow", 0, 100, 0, 5, "%")
+	sl("BloomSize", "Bloom spread", 0, 100, 40, 5, "%")
+	sl("Thr", "Glow reach", 0, 100, 60, 5, "%")
+	sl("Rays", "Sun rays", 0, 100, 0, 5, "%")
+	sl("Exp", "Exposure", -30, 30, 0, 1)
+	sl("Blur", "Soft focus", 0, 100, 0, 5, "%")
+
+	heading("DEPTH AND ATMOSPHERE")
+	sl("Dof", "Far blur", 0, 100, 0, 5, "%")
+	sl("Near", "Near blur", 0, 100, 0, 5, "%")
+	sl("Focus", "Focus distance", 10, 300, 80, 10)
+	sl("Haze", "Haze", 0, 100, 0, 5, "%")
+	sl("Dens", "Fog density", 0, 100, 30, 5, "%")
+	sl("Glow", "Sky glow", 0, 100, 0, 5, "%")
+	sl("Vig", "Vignette", 0, 100, 0, 5, "%")
+
+	heading("LIGHTING (0 = THE GAME'S OWN VALUE)")
+	sl("Amb", "Ambient light", 0, 100, 0, 5, "%")
+	sl("Spec", "Reflections", 0, 100, 0, 5, "%")
+	sl("Soft", "Soft shadows", 0, 100, 0, 5, "%")
+
+	toggleCmd("Shaders", "shaders", "Toggle the shader effects")
+	cmd("shader", "shader <name>", "Apply a shader preset", function(a)
+		if not a[1] then
+			local names = {}
+			for _, p in ipairs(presets) do table.insert(names, p[1]:lower()) end
+			return false, "Presets: " .. table.concat(names, ", ")
+		end
+		local n = usePreset(table.concat(a, " "))
+		if not n then return false, "No preset with that name" end
+		return true, "Shader preset: " .. n
+	end)
+	return page
+end
+Core.shaderPage = Core.shaderBuild()
 Core.kit = function(scroll)
 	local k = {}
 	k.heading = function(str)
@@ -11870,6 +12501,7 @@ addPage("Nest", "Keybinds, notes, to-do, stats and timers", Core.denPage)
 addPage("Tools", "Movement, visuals and world tweaks (just for you)", toolsPage)
 addPage("Camera", "FOV, time of day and brightness (just for you)", Core.camPage)
 addPage("Quick", "Anti-sit and one-tap copy and character actions", Core.quickPage)
+addPage("Shaders", "Bloom, color grading, depth blur and presets (just for you)", Core.shaderPage)
 addPage("Inspect", "See what any part is called, how big it is and where it sits", Core.inspectPage)
 addPage("Chat", "A searchable log of everything said in this server", Core.chatPage)
 addPage("Utils", "Color and stud converters, a calculator and random picks", Core.utilsPage)
